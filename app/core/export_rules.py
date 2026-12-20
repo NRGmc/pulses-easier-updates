@@ -88,7 +88,13 @@ DEFAULT_OPTIONS: tuple[OptionGroup, ...] = (
             "local/client/ftblib.cfg", "local/client/xencraft.cfg",
             "liteloader.properties", "default_reference.xml",
             "CustomSkinLoader/CustomSkinLoader.json", "!config/tacz/custom/")),
-        OptionGroup("tacz", "TaCZ 枪包", ("tacz/", "config/tacz/custom/")),
+        # tacz_default_gun 是 TaCZ 进游戏会自动生成的默认枪包，默认不打包
+        # （特殊导出选项 "tacz-default-gun" 勾上才带；规则靠后覆盖，所以
+        # 子项排在 tacz 后面，选中时再把整个目录加回来）。
+        OptionGroup("tacz", "TaCZ 枪包", (
+            "tacz/", "config/tacz/custom/", "!tacz/tacz_default_gun/")),
+        OptionGroup("tacz-default-gun", "TaCZ 默认枪包",
+                    ("tacz/tacz_default_gun/",), default=False),
         OptionGroup("paintings", "已上传的沉浸画", ("immersive_paintings/",)),
         OptionGroup("maps", "已绘制的地图",
                     ("journeymap/data/", "xaero/", "XaeroWaypoints/",

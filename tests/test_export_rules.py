@@ -91,6 +91,19 @@ class ShouldKeepCase(unittest.TestCase):
         self.assertTrue(R.should_keep("config/mod.toml", r))
         self.assertFalse(R.should_keep("config/jei/world/bookmarks.ini", r))
 
+    def test_tacz_default_gun_excluded_by_default(self):
+        r = R.expand_rules()
+        self.assertTrue(R.should_keep("tacz/custom_pack/gun.json", r))
+        self.assertTrue(R.should_keep("config/tacz/custom/x.json", r))
+        self.assertFalse(R.should_keep(
+            "tacz/tacz_default_gun/GunPackInfo.json", r))
+
+    def test_tacz_default_gun_included_when_special_selected(self):
+        r = R.expand_rules(set(R.default_keys()) | {"tacz-default-gun"})
+        self.assertTrue(R.should_keep(
+            "tacz/tacz_default_gun/GunPackInfo.json", r))
+        self.assertTrue(R.should_keep("tacz/custom_pack/gun.json", r))
+
 
 if __name__ == "__main__":
     unittest.main()

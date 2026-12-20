@@ -122,6 +122,33 @@ class DevSpecialsCase(unittest.TestCase):
         # 打开后文件数应该 +1
         self.assertGreaterEqual(snap["instance"]["totals"]["files"], 2)
 
+    def test_tacz_default_gun_special_toggle(self):
+        """tacz_default_gun 默认不打包；勾上才带；取消后不能把整个 tacz 排除。"""
+        _write(self.pack / "tacz" / "tacz_default_gun" / "GunPackInfo.json", "{}")
+        _write(self.pack / "tacz" / "custom_pack" / "gun.json", "{}")
+        snap = self.open(self.pack)
+        special = next(s for s in snap["specials"] if s["key"] == "tacz-default-gun")
+        self.assertFalse(special["checked"])
+        self.assertEqual(special["files"], 1)
+        self.assertEqual(special["bytes"], 2)
+        rows = {r["name"]: r for r in snap["strategies"]}
+        self.assertIn("tacz", rows)
+        self.assertFalse(rows["tacz"]["excluded"])
+        before = snap["instance"]["totals"]["files"]
+
+        snap = self.api.invoke(
+            "dev.rule.set", {"key": "tacz-default-gun", "value": True})["data"]
+        special = next(s for s in snap["specials"] if s["key"] == "tacz-default-gun")
+        self.assertTrue(special["checked"])
+        self.assertEqual(snap["instance"]["totals"]["files"], before + 1)
+
+        snap = self.api.invoke(
+            "dev.rule.set", {"key": "tacz-default-gun", "value": False})["data"]
+        rows = {r["name"]: r for r in snap["strategies"]}
+        self.assertIn("tacz", rows)
+        self.assertFalse(rows["tacz"]["excluded"])
+        self.assertEqual(snap["instance"]["totals"]["files"], before)
+
     def test_zip_source_has_no_specials(self):
         snap = self.open(self.zip)
         self.assertEqual(snap["mode"], "zip")

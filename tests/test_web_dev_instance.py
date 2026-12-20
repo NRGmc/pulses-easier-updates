@@ -168,6 +168,35 @@ class InstanceModeCase(unittest.TestCase):
         rows = {r["name"]: r for r in self.flow.snapshot()["strategies"]}
         self.assertFalse(rows["screenshots"]["excluded"])
 
+    def test_tacz_default_gun_not_packed_by_default(self):
+        root = self.tmp / "PackTacz"
+        (root / "mods").mkdir(parents=True)
+        (root / "config").mkdir()
+        (root / "mods" / "a.jar").write_bytes(b"A" * 64)
+        (root / "config" / "x.toml").write_text("k=1\n")
+        (root / "tacz" / "tacz_default_gun").mkdir(parents=True)
+        (root / "tacz" / "tacz_default_gun" / "GunPackInfo.json").write_text("{}")
+        (root / "tacz" / "custom_pack").mkdir(parents=True)
+        (root / "tacz" / "custom_pack" / "gun.json").write_text("G")
+        self.flow.import_instance(str(root))
+
+        out = self.tmp / "tacz-default.eapack"
+        with mock.patch.object(dev_mod.inst_export.lookup, "resolve",
+                               return_value={}):
+            self.flow._worker_instance(out)
+        names = set(packread.names(out))
+        self.assertIn("overrides/tacz/custom_pack/gun.json", names)
+        self.assertFalse(any("tacz_default_gun" in n for n in names))
+
+        self.flow.set_rule("tacz-default-gun", True)
+        out2 = self.tmp / "tacz-default-in.eapack"
+        with mock.patch.object(dev_mod.inst_export.lookup, "resolve",
+                               return_value={}):
+            self.flow._worker_instance(out2)
+        names2 = set(packread.names(out2))
+        self.assertIn("overrides/tacz/tacz_default_gun/GunPackInfo.json", names2)
+        self.assertIn("overrides/tacz/custom_pack/gun.json", names2)
+
     def test_double_export_rejected(self):
         import threading as _th
         gate = _th.Event()

@@ -53,6 +53,17 @@ class DetectCase(unittest.TestCase):
         self.assertEqual([f["key"] for f in found], ["mods-disabled"])
         self.assertEqual(found[0]["files"], 2)
 
+    def test_tacz_default_gun(self):
+        """tacz_default_gun 可自动生成：扫到才出现，且默认不带。"""
+        _write(self.root / "tacz" / "tacz_default_gun" / "GunPackInfo.json", "{}")
+        _write(self.root / "tacz" / "custom_pack" / "gun.json", "{}")
+        self.assertEqual(self.keys(), ["tacz-default-gun"])
+        found = export_specials.detect(self.root)
+        self.assertEqual(found[0]["files"], 1)
+        self.assertEqual(found[0]["bytes"], 2)
+        self.assertTrue(found[0]["sample"][0].replace("\\", "/").startswith(
+            "tacz/tacz_default_gun/"))
+
     def test_nested_dirs(self):
         _write(self.root / "config" / "jei" / "world" / "bookmarks.ini", "x")
         _write(self.root / "journeymap" / "data" / "sp" / "world" / "a.dat", "x")
