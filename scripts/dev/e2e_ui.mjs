@@ -678,6 +678,39 @@ async function basicSuite() {
   check(dev?.phase === 'done' && dev?.outPath === outFile,
         '开发者完成态（快照）', JSON.stringify({ phase: dev?.phase, out: dev?.outPath }))
 
+  // ---- 导出预设：另存为 / 套用 / 保存修改 / 删除 ----
+  const presetBar = page.locator('[data-preset-bar]')
+  check(await presetBar.count() === 1, '导出预设栏存在')
+  const presetSelect = presetBar.locator('select[aria-label="导出预设"]')
+  await presetBar.getByRole('button', { name: '另存为…', exact: true }).click()
+  const presetInput = presetBar.locator('input[aria-label="导出预设名称"]')
+  await presetInput.fill('E2E 导出预设')
+  await presetBar.getByRole('button', { name: '保存', exact: true }).click()
+  check(await waitFor(async () =>
+    (await presetSelect.inputValue()) === 'E2E 导出预设', 10000),
+  '导出预设已保存并被选中')
+  const cfg0 = (await devState())?.strategies.find((r) => r.name === 'config')?.current
+  const cfgAlt = cfg0 === '替换重名' ? '跳过重名' : '替换重名'
+  await call('dev.strategy.set', { name: 'config', value: cfgAlt }, '改策略（预设测试）')
+  await presetSelect.selectOption('')
+  await presetSelect.selectOption('E2E 导出预设')
+  check(await waitFor(async () => (await devState())?.strategies
+    ?.find((r) => r.name === 'config')?.current === cfg0, 15000),
+  '套用导出预设恢复策略', String(cfg0))
+  await call('dev.strategy.set', { name: 'config', value: cfgAlt }, '再改策略（保存修改）')
+  await presetBar.getByRole('button', { name: '保存修改', exact: true }).click()
+  await sleep(1200)
+  await call('dev.strategy.set', { name: 'config', value: cfg0 }, '把策略改回去')
+  await presetSelect.selectOption('')
+  await presetSelect.selectOption('E2E 导出预设')
+  check(await waitFor(async () => (await devState())?.strategies
+    ?.find((r) => r.name === 'config')?.current === cfgAlt, 15000),
+  '保存修改写入预设', String(cfgAlt))
+  page.once('dialog', (d) => d.accept())
+  await presetBar.getByRole('button', { name: '删除', exact: true }).click()
+  check(await waitFor(async () => (await devState())?.presets?.length === 0, 15000),
+        '导出预设已删除')
+
   // ---- 暂停（收尾用例）：扫描之后被外部改动 ----
   await clickText('玩家', { exact: true })
   // 等玩家视图真的挂上再继续：以前等 /更新策略/，开发者的

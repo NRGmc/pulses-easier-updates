@@ -26,9 +26,12 @@ class RevealCommandCase(unittest.TestCase):
             ok = files_mod.reveal_in_file_manager(self.file)
         self.assertTrue(ok)
         argv = popen.call_args[0][0]
-        self.assertEqual(argv[0], "explorer")
-        self.assertEqual(argv[1], f"/select,{self.file}")
-        self.assertEqual(len(argv), 2, "路径要作为一个参数整体传，不能拼 shell 串")
+        # 只给路径加引号："/select,C:\a b\x" 整段加引号会被 explorer 当成
+        # 未知参数，打开默认文件夹而不是产物所在目录。
+        self.assertEqual(argv, f'explorer /select,"{self.file}"')
+        self.assertIsInstance(argv, str, "命令行形状要能被 explorer 正确解析")
+        self.assertFalse(popen.call_args.kwargs.get("shell"),
+                         "绝不能走 shell=True（路径可能含 & / 空格）")
 
     def test_macos_uses_open_reveal(self):
         with mock.patch.object(files_mod, "_reveal_platform", lambda: "mac"), \

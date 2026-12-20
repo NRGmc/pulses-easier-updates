@@ -549,3 +549,35 @@
   opacity: 0.62;
   cursor: progress;
 }
+
+/* ---------- 导出预设 ---------- */
+.presetBar {
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+.presetRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.presetSelect {
+  min-width: 170px;
+  max-width: 240px;
+  height: 30px;
+  font-size: var(--fs-small);
+}
+
+.presetDraft {
+  min-width: 170px;
+  max-width: 240px;
+  height: 30px;
+  font-size: var(--fs-small);
+}
+
+.presetHint {
+  color: var(--c-muted);
+  margin-left: auto;
+}

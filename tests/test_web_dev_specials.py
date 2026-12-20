@@ -149,6 +149,86 @@ class DevSpecialsCase(unittest.TestCase):
         self.assertFalse(rows["tacz"]["excluded"])
         self.assertEqual(snap["instance"]["totals"]["files"], before)
 
+    def test_export_preset_save_apply_delete(self):
+        """导出预设保存文件夹选择/策略/特殊项，可再套用与删除。"""
+        snap = self.open(self.pack)
+        self.assertEqual(snap["presets"], [])
+
+        # 改一点东西再存：包含特殊项与策略修改
+        self.api.invoke("dev.rule.set", {"key": "optifine", "value": True})
+        self.api.invoke("dev.strategy.set",
+                        {"name": "config", "value": "替换重名"})
+        snap = self.api.invoke(
+            "dev.preset.save", {"name": "  我的预设  "})["data"]
+        self.assertEqual(snap["presets"], ["我的预设"])
+
+        # 再改成另一套状态，然后套用预设：应该恢复保存时的状态
+        self.api.invoke("dev.rule.set", {"key": "optifine", "value": False})
+        self.api.invoke("dev.rule.set", {"key": "screenshots", "value": True})
+        self.api.invoke("dev.strategy.set",
+                        {"name": "config", "value": "跳过重名"})
+        snap = self.api.invoke(
+            "dev.preset.apply", {"name": "我的预设"})["data"]
+        specials = {s["key"]: s["checked"] for s in snap["specials"]}
+        self.assertTrue(specials["optifine"])
+        self.assertFalse(specials["screenshots"])
+        rows = {r["name"]: r for r in snap["strategies"]}
+        self.assertEqual(rows["config"]["current"], "替换重名")
+        self.assertIn("optionsof.txt", rows)   # 预设里勾上了 optifine
+        self.assertTrue(rows["optionsof.txt"]["excluded"] is False)
+
+        snap = self.api.invoke(
+            "dev.preset.delete", {"name": "我的预设"})["data"]
+        self.assertEqual(snap["presets"], [])
+        res = self.api.invoke("dev.preset.apply", {"name": "我的预设"})
+        self.assertFalse(res["ok"])
+
+    def test_export_preset_restores_sub_items(self):
+        """预设也要还原 saves 等动态子项的勾选/单独策略。"""
+        _write(self.pack / "saves" / "WorldA" / "level.dat", "L")
+        snap = self.open(self.pack)
+        saves = next(r for r in snap["strategies"] if r["name"] == "saves")
+        self.assertEqual(saves["subs"][0]["path"], "saves/WorldA")
+        self.api.invoke("dev.sub.set", {"path": "saves/WorldA", "checked": False})
+        self.api.invoke("dev.preset.save", {"name": "无存档"})
+        self.api.invoke("dev.sub.set",
+                        {"path": "saves/WorldA", "checked": True,
+                         "strategy": "替换重名"})
+        snap = self.api.invoke("dev.preset.apply", {"name": "无存档"})["data"]
+        saves = next(r for r in snap["strategies"] if r["name"] == "saves")
+        self.assertFalse(saves["subs"][0]["checked"])
+        self.assertEqual(saves["subs"][0]["strategy"], "")
+
+    def test_export_preset_uses_ui_scope_before_next_step(self):
+        """第一步的勾选还没提交时，保存预设也能带上眼前勾选。"""
+        self.open(self.pack)
+        snap = self.api.invoke(
+            "dev.preset.save",
+            {"name": "仅 mods", "included": ["mods"]})["data"]
+        self.assertEqual(snap["presets"], ["仅 mods"])
+        snap = self.api.invoke(
+            "dev.preset.apply", {"name": "仅 mods"})["data"]
+        rows = {r["name"]: r for r in snap["strategies"]}
+        self.assertFalse(rows["mods"]["excluded"])
+        self.assertTrue(rows["config"]["excluded"])
+
+    def test_export_preset_restores_scope(self):
+        """预设必须包含文件夹勾选，而不只是策略。"""
+        snap = self.open(self.pack)
+        before = snap["instance"]["totals"]["files"]
+        self.api.invoke("dev.scope.set", {"included": ["mods", "config"]})
+        self.api.invoke("dev.preset.save", {"name": "仅核心"})
+        self.api.invoke("dev.scope.set",
+                        {"included": ["mods", "config", "screenshots"]})
+        snap = self.api.invoke("dev.preset.apply", {"name": "仅核心"})["data"]
+        rows = {r["name"]: r for r in snap["strategies"]}
+        self.assertTrue(rows["screenshots"]["excluded"])
+        self.assertFalse(rows["mods"]["excluded"])
+        self.assertEqual(snap["instance"]["totals"]["files"], before)
+        # 预设名可被拒绝为空
+        res = self.api.invoke("dev.preset.save", {"name": "  "})
+        self.assertFalse(res["ok"])
+
     def test_zip_source_has_no_specials(self):
         snap = self.open(self.zip)
         self.assertEqual(snap["mode"], "zip")

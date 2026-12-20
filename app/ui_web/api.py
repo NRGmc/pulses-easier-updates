@@ -156,6 +156,12 @@ class Api:
                 p.get("folder", ""), bool(p.get("checked"))),
             "dev.export": lambda p: self._controller.dev.start_export(p.get("path", "")),
             "dev.abort": lambda p: self._controller.dev.abort(),
+            "dev.preset.save": lambda p: self._controller.dev.save_preset(
+                p.get("name", ""), p.get("included")),
+            "dev.preset.apply": lambda p: self._controller.dev.apply_preset(
+                p.get("name", "")),
+            "dev.preset.delete": lambda p: self._controller.dev.delete_preset(
+                p.get("name", "")),
             # ---- 白名单 / 数据库 ----
             "app.whitelist.get": lambda p: self._controller.whitelist(),
             "app.whitelist.set": lambda p: self._controller.set_whitelist(

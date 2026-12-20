@@ -72,7 +72,8 @@ def reveal_in_file_manager(path: str | Path, *, select: bool = True) -> bool:
     怎么"拿到"这个文件。这里按平台选最直观的方式，失败返回 False（不能
     因为打不开资源管理器就把导出判成失败）。
 
-    用列表参数而不是 shell=True：路径里可能有空格/中文/引号。
+    shell=False 但命令行自己拼：explorer 的 /select 只接受「路径部分带引号」的
+    写法；路径里可能有空格/中文，不能把 /select 和路径整段一起加引号。
     """
     import subprocess
 
@@ -80,10 +81,16 @@ def reveal_in_file_manager(path: str | Path, *, select: bool = True) -> bool:
     try:
         if not target.exists():
             return False
+        target = target.resolve()
         platform = _reveal_platform()
         if platform == "win":
-            # /select 需要逗号紧贴路径；explorer 对参数引号敏感，交给列表传参
-            subprocess.Popen(["explorer", f"/select,{target}"], close_fds=True)
+            # explorer 对 /select 的解析很挑：必须只把路径部分引起来
+            # （/select,"C:\a b\x.zip"）。如果直接把 f"/select,{target}" 放进
+            # 参数列表，Python 会给整个参数加引号（"/select,C:\a b\x.zip"），
+            # explorer 认不出 /select，就会退而打开默认文件夹（"文档"/"文件"）。
+            # 这里自己拼命令行；shell=False 不受空格/中文/& 等影响，且
+            # Windows 文件名里不能有双引号，所以不会破坏引号。
+            subprocess.Popen(f'explorer /select,"{target}"', close_fds=True)
         elif platform == "mac":
             subprocess.Popen(["open", "-R", str(target)])
         else:

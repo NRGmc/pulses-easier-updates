@@ -16,6 +16,7 @@ from pathlib import Path
 from ..core import database as db
 from ..core import eapack as eapack_mod
 from ..core import export_rules as rules_mod
+from ..core import export_presets
 from ..core import export_specials
 from ..core import instance_export as inst_export
 from ..core import instance_scan
@@ -124,6 +125,7 @@ class DevFlow:
                                 for g in rules_mod.DEFAULT_OPTIONS],
                 "specials": [dict(item, checked=item["key"] in self.rule_keys)
                              for item in self.specials],
+                "presets": export_presets.names(),
                 "hasCfKey": bool(self.cf_key),
                 "cfKeySource": cf_key.source(self.cf_key),
                 "source": ({"path": str(self.source_zip),
@@ -595,6 +597,136 @@ class DevFlow:
                         self.excluded.add(top)
                         self.auto_excluded.add(top)
         self._rescan()
+        self.controller.push_state()
+        return self.snapshot()
+
+    # ------------------------------------------------------------------
+    # 导出预设：文件夹选择 + 策略 + 导出规则键 + 动态子项
+    # ------------------------------------------------------------------
+    def _known_export_names(self) -> list[str]:
+        """当前整合包可选的顶层条目（含被排除的，顺序稳定）。"""
+        out: list[str] = []
+        seen: set[str] = set()
+        for name in list(self.tops) + list(self.root_files):
+            name = str(name or "")
+            if name and name not in seen:
+                seen.add(name)
+                out.append(name)
+        return out
+
+    def _preset_payload(self) -> dict:
+        names = self._known_export_names()
+        included = [n for n in names if n not in self.excluded]
+        return {
+            "format_version": export_presets.FORMAT_VERSION,
+            "scope": included,
+            "strategies": {n: str(self.strategies.get(n) or "")
+                           for n in names if self.strategies.get(n)},
+            "rules": sorted(str(k) for k in self.rule_keys),
+            "subs": [
+                {"path": str(path),
+                 "checked": bool(item.get("checked", True)),
+                 "strategy": str(item.get("strategy") or "")}
+                for path, item in sorted(self.subs.items())
+            ],
+        }
+
+    def save_preset(self, name: str,
+                    included: list[str] | None = None) -> dict:
+        """把当前「勾选哪些文件夹 + 每个文件夹的策略 + 导出规则」存成预设。
+
+        `included` 给了时用它作为文件夹勾选（界面第一步的勾选还没点
+        「下一步」提交时，也能把眼前勾选原样存进预设）。
+        """
+        if self.busy():
+            raise DevError("上一步还没完成，稍等一下")
+        if not self._known_export_names():
+            raise DevError("请先选择要导出的整合包，再保存导出预设")
+        payload = self._preset_payload()
+        if included is not None:
+            known = set(self._known_export_names())
+            chosen: list[str] = []
+            for raw in included:
+                name_part = str(raw or "")
+                if name_part in known and name_part not in chosen:
+                    chosen.append(name_part)
+            payload["scope"] = chosen
+        if not payload["scope"]:
+            raise DevError("当前没有勾选任何导出文件夹，无法保存导出预设")
+        try:
+            saved = export_presets.save(name, payload)
+        except ValueError as exc:
+            raise DevError(str(exc)) from exc
+        self.bus.log(f"已保存导出预设：{saved}（{len(payload['scope'])} 项）",
+                     "SUCCESS")
+        self.controller.push_state()
+        return self.snapshot()
+
+    def apply_preset(self, name: str) -> dict:
+        """套用一个导出预设：改文件夹选择、策略、导出规则与动态子项。"""
+        if self.busy():
+            raise DevError("上一步还没完成，稍等一下")
+        data = export_presets.get(name)
+        if data is None:
+            raise DevError(f"没有这个导出预设：{str(name or '').strip()}")
+        names = self._known_export_names()
+        if not names:
+            raise DevError("请先选择要导出的整合包，再套用导出预设")
+        known = set(names)
+        scope = [str(n) for n in (data.get("scope") or []) if str(n) in known]
+        if not scope:
+            raise DevError("这个预设里没有当前整合包可用的文件夹或文件")
+        saved_strategies = data.get("strategies")
+        if not isinstance(saved_strategies, dict):
+            saved_strategies = {}
+        rules = data.get("rules")
+        with self._lock:
+            if isinstance(rules, list):
+                self.rule_keys = {str(k) for k in rules}
+            self.excluded = known - set(scope)
+            self.scope_force = set(scope)
+            self.auto_excluded.difference_update(scope)
+            for n in scope:
+                if n in rules_mod.SUB_SCOPE_TITLES:
+                    self.rule_keys.add(n)
+            for n in names:
+                value = str(saved_strategies.get(n) or "")
+                if value:
+                    allowed = {s.value for s in strategy_list_for(
+                        n, n in self.root_files)}
+                    if value in allowed:
+                        self.strategies[n] = value
+        if self.mode == "instance":
+            self._rescan()
+        saved_subs = {
+            str(item.get("path")): item
+            for item in (data.get("subs") or [])
+            if isinstance(item, dict) and item.get("path")
+        }
+        if saved_subs:
+            with self._lock:
+                for path, item in self.subs.items():
+                    saved = saved_subs.get(path)
+                    if not saved:
+                        continue
+                    item["checked"] = bool(saved.get("checked", True))
+                    strategy = str(saved.get("strategy") or "")
+                    if strategy in {s.value for s in STRATEGY_LIST}:
+                        item["strategy"] = strategy
+                    else:
+                        item["strategy"] = ""
+        self.bus.log(f"已应用导出预设：{str(name).strip()}", "INFO")
+        self.controller.push_state()
+        return self.snapshot()
+
+    def delete_preset(self, name: str) -> dict:
+        """删除一个导出预设（不影响当前正在编辑的导出设置）。"""
+        if self.busy():
+            raise DevError("上一步还没完成，稍等一下")
+        key = str(name or "").strip()
+        if not export_presets.delete(key):
+            raise DevError(f"没有这个导出预设：{key}")
+        self.bus.log(f"已删除导出预设：{key}", "INFO")
         self.controller.push_state()
         return self.snapshot()
 

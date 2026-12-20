@@ -186,6 +186,8 @@ export interface DevSnapshot {
   ruleOptions: DevRuleGroup[];
   /** 特殊导出内容：只有扫到了才出现，默认都不勾 */
   specials: DevSpecial[];
+  /** 导出预设名称（保存在程序配置里；空表示还没存过） */
+  presets: string[];
   hasCfKey: boolean;
   /** CurseForge Key 从哪来：内置默认 / 用户自己填的 / 被环境变量关掉 */
   cfKeySource: 'user' | 'builtin' | 'off';
