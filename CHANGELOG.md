@@ -20,8 +20,7 @@
 Windows 上把 `explorer /select,C:\有空格\x.zip` 作为参数列表传给 Popen 时，
 Python 会给**整个参数**加引号（`"/select,C:\有空格\x.zip"`），explorer 认不出
 `/select`，于是打开默认的文档/文件目录。现在改为自己拼命令行
-`explorer /select,"C:\有空格\x.zip"`（只给路径加引号、`shell=False`），并在打开前
-把路径 `resolve` 成绝对路径；「打开文件夹」按钮和导出完成后的自动打开共用这处修复。
+`explorer /select,"C:\有空格\x.zip"`（只给路径加引号、`shell=False`），并把相对路径整理成绝对路径；「打开文件夹」按钮和导出完成后的自动打开共用这处修复。
 
 ### 验证
 

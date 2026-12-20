@@ -81,7 +81,8 @@ def reveal_in_file_manager(path: str | Path, *, select: bool = True) -> bool:
     try:
         if not target.exists():
             return False
-        target = target.resolve()
+        if not target.is_absolute():
+            target = target.resolve()
         platform = _reveal_platform()
         if platform == "win":
             # explorer 对 /select 的解析很挑：必须只把路径部分引起来
