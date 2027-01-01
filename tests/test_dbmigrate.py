@@ -77,6 +77,19 @@ class TestDescribe(unittest.TestCase):
 
 
 class TestMigrate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # 迁移成功后会 switch_to → set_db_path：必须写临时配置，不能碰真实配置。
+        cls._user_tmp = tempfile.TemporaryDirectory(prefix="pe-dbm-user-")
+        cls._restore_user = stubs.isolate_user_dirs(cls._user_tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._restore_user()
+        cls._user_tmp.cleanup()
+        super().tearDownClass()
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="easier-dbm2-")
         self.tmp = Path(self._tmp.name)

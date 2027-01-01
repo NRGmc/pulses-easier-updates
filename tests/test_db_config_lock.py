@@ -10,10 +10,28 @@ import threading
 import unittest
 from pathlib import Path
 
+import stubs
+
 from app.core import database as db
 
 
-class ConfigLockCase(unittest.TestCase):
+class _UserStateCase(unittest.TestCase):
+    """把程序级配置（以及快捷打开历史）关进本用例类自己的临时目录。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._user_tmp = tempfile.TemporaryDirectory(prefix="pe-cfg-user-")
+        cls._restore_user = stubs.isolate_user_dirs(cls._user_tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._restore_user()
+        cls._user_tmp.cleanup()
+        super().tearDownClass()
+
+
+class ConfigLockCase(_UserStateCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-cfg-"))
         db.create_database(self.tmp)
@@ -76,7 +94,7 @@ class ConfigLockCase(unittest.TestCase):
         self.assertEqual(db.get_download_options()["multi_slots"], 6)
 
 
-class CheckpointSelfHealCase(unittest.TestCase):
+class CheckpointSelfHealCase(_UserStateCase):
     """检查点残留 .tmp / 半截 JSON：不能让玩家的续传入口凭空消失。"""
 
     def setUp(self):

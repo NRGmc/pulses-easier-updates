@@ -213,11 +213,48 @@ class TestScheduling(TestBase):
         self.assertTrue(res[0].ok, res[0].error)
         self.assert_content("rd.bin", data)
 
+    def test_permanent_redirect_308_followed(self):
+        """PCL 2.100 修复的 308：RideX 既有支持也必须保持可用。"""
+        data = payload("rd308", 8192)
+        url = self.srv.url("redirect", "rd308", len(data)) + "&code=308"
+        res = self.run_dl([self.task("rd308.bin", [url], data=data)])
+        self.assertTrue(res[0].ok, res[0].error)
+        self.assert_content("rd308.bin", data)
+        self.assertEqual(STATS.count("/redirect/rd308"), 1)
+        self.assertEqual(STATS.count("/data/rd308"), 1)
+
 
 # ======================================================================
 # 3. 换源 / 降级 / 超时
 # ======================================================================
 class TestFallback(TestBase):
+    def test_missing_source_skips_retry_backoff_and_multipart(self):
+        """404/410 的源明确缺失：重试/退避/分片都不能让文件出现。"""
+        data = payload("missing-big", 5 * 1024 * 1024)
+        bad = self.srv.url("missing", "missing-big", len(data))
+        good = self.srv.url("data", "missing-big", len(data))
+        set_opts(auto_slots=0, disk_aware_slots=0)
+        with mock.patch.object(dl, "_sleep_backoff") as backoff, \
+                mock.patch.object(dl, "_download_multi_part") as multipart:
+            res = self.run_dl([self.task("missing-big.jar", [bad, good], data=data)])
+        self.assertTrue(res[0].ok, res[0].error)
+        self.assert_content("missing-big.jar", data)
+        self.assertEqual(STATS.count("/missing/missing-big"), 1)
+        self.assertEqual(STATS.count("/data/missing-big"), 1)
+        backoff.assert_not_called()
+        multipart.assert_not_called()
+
+    def test_gone_410_source_skips_retry(self):
+        data = payload("gone", 8192)
+        bad = self.srv.url("missing", "gone", len(data)) + "&code=410"
+        good = self.srv.url("data", "gone", len(data))
+        with mock.patch.object(dl, "_sleep_backoff") as backoff:
+            res = self.run_dl([self.task("gone.jar", [bad, good], data=data)])
+        self.assertTrue(res[0].ok, res[0].error)
+        self.assert_content("gone.jar", data)
+        self.assertEqual(STATS.count("/missing/gone"), 1)
+        backoff.assert_not_called()
+
     def test_url_fallback_second_source_used(self):
         """G1 回归：第 2 个 URL 必须真的被尝试。"""
         data = payload("fb", 8192)
@@ -377,13 +414,18 @@ class TestParts(TestBase):
         dl._save_ranges(part, [(0, head - 1)], total)
         task = dl.DownloadTask("resume.bin", [url],
                                sha256=sha256_of(data), file_size=total)
-        res = dl._try_single_url(url, target, part, task, None,
+        seen = []
+        progress = dl._FileProgress("resume.bin", total,
+                                    lambda rel, got, size: seen.append(got))
+        res = dl._try_single_url(url, target, part, task, progress,
                                  lambda: False, opts_now())
         self.assertTrue(res.ok, res.error)
         self.assert_content("resume.bin", data)
         self.assertTrue(any(r.startswith(f"bytes={head}-")
-                            for r in STATS.ranges),
-                        f"没有按断点发 Range：{STATS.ranges}")
+                             for r in STATS.ranges),
+                         f"没有按断点发 Range：{STATS.ranges}")
+        self.assertEqual(seen[-1], total)
+        self.assertEqual(seen, sorted(seen))
 
     def test_preallocated_part_not_treated_as_complete(self):
         """G4 回归：预分配（全零）的 .part 不能被当成下载完成。"""
@@ -467,6 +509,73 @@ class TestKeptParts(TestBase):
 # 5. 哈希与进度
 # ======================================================================
 class TestHashAndProgress(TestBase):
+    def test_abort_and_incomplete_stream_force_last_byte_progress(self):
+        for aborted in (True, False):
+            with self.subTest(aborted=aborted):
+                seen = []
+                progress = dl._FileProgress(
+                    "partial.jar", 100, lambda rel, got, total: seen.append(got))
+                task = self.task("partial.jar", ["http://fixture/partial"], size=100)
+                target = self.tmp / task.rel_path
+                part = target.with_name(target.name + ".part")
+
+                def incomplete(*args, **kwargs):
+                    progress.add(0, 10)
+                    progress.add(0, 20)  # 尚未达到下一次节流上报时间
+                    raise dl._AbortError("stop", aborted=aborted, stalled=not aborted)
+
+                with mock.patch.object(dl, "_open_url_stream", return_value=(None, mock.Mock())), \
+                        mock.patch.object(dl, "_release_response"), \
+                        mock.patch.object(dl, "_stream_to_file", side_effect=incomplete), \
+                        mock.patch.object(dl.time, "monotonic", return_value=1.0):
+                    result = dl._try_single_url(
+                        task.urls[0], target, part, task, progress, None, opts_now())
+                self.assertFalse(result.ok)
+                self.assertEqual(result.aborted, aborted)
+                self.assertEqual(seen, [10, 30])
+
+    def test_progress_throttles_advancing_bytes_but_forces_final(self):
+        seen = []
+        progress = dl._FileProgress(
+            "mod.jar", 100, lambda rel, got, total: seen.append(got))
+        with mock.patch.object(dl.time, "monotonic") as clock:
+            clock.return_value = 1.0
+            progress.add(0, 10)
+            for i in range(1, 9):
+                clock.return_value = 1.0 + i / 1000
+                progress.add(0, 10)
+            self.assertEqual(seen, [10], "新字节不应绕过 100ms 节流")
+            self.assertEqual(progress.value(), 90)
+            clock.return_value = 1.101
+            progress.report()
+            self.assertEqual(seen, [10, 90])
+            clock.return_value = 1.102
+            progress.add(0, 10)
+            progress.take(0)
+            progress.report(force=True)
+        self.assertEqual(seen, [10, 90, 100])
+
+    def test_progress_throttling_preserves_high_water_on_retry(self):
+        seen = []
+        progress = dl._FileProgress(
+            "mod.jar", 100, lambda rel, got, total: seen.append(got))
+        with mock.patch.object(dl.time, "monotonic") as clock:
+            clock.return_value = 1.0
+            progress.add(0, 20)
+            clock.return_value = 1.01
+            progress.add(0, 40)  # 未上报的高水位也必须保留
+            progress.drop(0)
+            clock.return_value = 1.101
+            progress.add(1, 30)
+            progress.report(force=True)
+            self.assertEqual(seen, [20, 60, 60])
+            clock.return_value = 1.102
+            progress.add(1, 70)
+            progress.take(1)
+            progress.report(force=True)
+        self.assertEqual(seen[-1], 100)
+        self.assertEqual(seen, sorted(seen))
+
     def test_streaming_hash_ok(self):
         data = payload("h1", 128 * 1024)
         res = self.run_dl([dl.DownloadTask(
@@ -700,7 +809,7 @@ class TestDiskPolicy(TestBase):
         """
         探针：走完整的 download_files 入口（磁盘策略在这一层生效），
         看给定磁盘类型下会不会进入分片路径。
-        用 404 源让单连接必然失败，从而走到「第 3 次：分片」那一支。
+        用 503 源让单连接必然失败，从而走到分片后手（404/410 直接换源）。
         """
         called = []
         orig = dl._download_multi_part
@@ -720,7 +829,7 @@ class TestDiskPolicy(TestBase):
         try:
             total = 6 * 1024 * 1024
             task = dl.DownloadTask(
-                "dead.bin", [self.srv.url("missing", "dead")],
+                "dead.bin", [self.srv.url("boom", "dead")],
                 sha1="", file_size=total)
             results = dl.download_files([task], target_dir=self.tmp,
                                         threads=None)
@@ -733,7 +842,7 @@ class TestDiskPolicy(TestBase):
         called, results = self._multipart_gate_probe("hdd", 4)
         self.assertEqual(called, [], "机械盘策略下仍然进入了分片路径")
         self.assertFalse(results[0].ok)
-        self.assertGreaterEqual(STATS.count("/missing/dead"), 1)
+        self.assertGreaterEqual(STATS.count("/boom/dead"), 1)
 
     def test_ssd_override_keeps_multipart(self):
         called, _results = self._multipart_gate_probe("ssd", 4)

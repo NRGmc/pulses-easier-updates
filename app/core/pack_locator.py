@@ -6,10 +6,12 @@ pack_locator.py — 整合包定位
 判定规则（满足任一）：
   1. 目录内同时存在 mods 和 config 两个文件夹
   2. 目录内存在以 -native 结尾的 .jar 文件
+  3. versions/<实例>/ 下存在有效的同名版本 JSON（尚未生成 mods/config 也可定位）
 
 异常情况返回 None，并通过 LocateResult 附加原因。
 """
 
+import json
 import os
 from pathlib import Path
 from typing import NamedTuple
@@ -27,29 +29,49 @@ class LocateResult(NamedTuple):
 # ----------------------------------------------------------------------
 # 目录特征判定
 # ----------------------------------------------------------------------
-def _is_modpack_dir_from_path(dir_path: Path) -> bool:
+def is_modpack_dir(dir_path: Path) -> bool:
     """
     判定 dir_path 是否为整合包根目录。
     单层只读一次目录，用集合运算判定。
     """
     try:
-        names_lower: set[str] = set()
+        dir_path = Path(dir_path)
+        dirs_lower: set[str] = set()
         has_native_jar = False
+        version_json = None
+        version_name = (dir_path.name + ".json").lower()
         with os.scandir(dir_path) as it:
             for sub in it:
                 try:
                     name_lower = sub.name.lower()
+                    if name_lower in ("mods", "config") and sub.is_dir():
+                        dirs_lower.add(name_lower)
+                    if name_lower.endswith(".jar") and "-native" in name_lower and sub.is_file():
+                        has_native_jar = True
+                    if (dir_path.parent.name.lower() == "versions"
+                            and name_lower == version_name and sub.is_file()):
+                        version_json = Path(sub.path)
                 except OSError:
                     continue
-                names_lower.add(name_lower)
-                if name_lower.endswith(".jar") and "-native" in name_lower:
-                    has_native_jar = True
     except (PermissionError, OSError):
         return False
 
-    if "mods" in names_lower and "config" in names_lower:
+    if {"mods", "config"} <= dirs_lower or has_native_jar:
         return True
-    return has_native_jar
+    if version_json is not None:
+        try:
+            data = json.loads(version_json.read_text(encoding="utf-8-sig"))
+            return isinstance(data, dict) and any(
+                isinstance(data.get(key), str) and bool(data[key].strip())
+                for key in ("id", "inheritsFrom"))
+        except (OSError, ValueError, UnicodeError):
+            pass
+    return False
+
+
+def _is_modpack_dir_from_path(dir_path: Path) -> bool:
+    """兼容内部旧入口；快捷发现与玩家/开发者定位共用同一套判定。"""
+    return is_modpack_dir(dir_path)
 
 
 # ----------------------------------------------------------------------

@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
+from recent_isolation import isolate_recent
 
 from app.core import cf_key, database as db, instance_export, lookup
 from app.ui_web.api import Api
@@ -71,6 +72,7 @@ class ExportUsesResolvedKeyCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-cfkey-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG", self.tmp / "app-config.json")

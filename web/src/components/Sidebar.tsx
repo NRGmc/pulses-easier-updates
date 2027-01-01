@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import wordmark from '@/assets/wordmark.png'
 import { invoke, pickPath } from '@/bridge'
 import type { AppState, RecentPack } from '@/bridge/protocol'
@@ -10,6 +10,22 @@ import styles from './Sidebar.module.css'
 
 /** 选择器返回稳定引用，否则 state 为空时每次快照都算"变了"（React #185）。 */
 const NO_RECENT: RecentPack[] = []
+const RECENT_PAGE_SIZE = 50
+
+function formatMtime(sec: number): string {
+  try {
+    const d = new Date(sec * 1000)
+    if (!Number.isFinite(d.getTime())) return ''
+    const now = new Date()
+    const sameYear = d.getFullYear() === now.getFullYear()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return sameYear
+      ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+      : `${d.getFullYear()}-${pad(d.getMonth() + 1)}`
+  } catch {
+    return ''
+  }
+}
 
 export default function Sidebar() {
   const role = useApp((s) => s.state?.role ?? 'player')
@@ -17,9 +33,17 @@ export default function Sidebar() {
     ?? s.state?.dev?.source?.name)
   const packName = useApp((s) => s.state?.pack?.name)
   const allRecent = useApp((s) => s.state?.recent ?? NO_RECENT)
-  const recent = role === 'developer'
+  const recent = useMemo(() => role === 'developer'
     ? allRecent
-    : allRecent.filter((r) => !/\.(zip|mrpack)$/i.test(r.path))
+    : allRecent.filter((r) => !/\.(zip|mrpack)$/i.test(r.path)), [allRecent, role])
+  const [query, setQuery] = useState('')
+  const [visibleCount, setVisibleCount] = useState(RECENT_PAGE_SIZE)
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return recent
+    return recent.filter((r) =>
+      r.name.toLowerCase().includes(q) || r.path.toLowerCase().includes(q))
+  }, [recent, query])
   const version = useApp((s) => s.state?.version ?? '—')
   const connected = useApp((s) => s.connected)
   const setState = useApp((s) => s.setState)
@@ -55,10 +79,12 @@ export default function Sidebar() {
 
   const clearRecent = async () => {
     if (!connected || !recent.length || clearing) return
-    if (!window.confirm('清空最近打开记录？不会删除任何整合包。')) return
+    if (!window.confirm('清空快捷打开记录？不会删除任何整合包。')) return
     setClearing(true)
     try {
       await invoke('app.recent.clear')
+      setQuery('')
+      setVisibleCount(RECENT_PAGE_SIZE)
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '清空失败，请重试', 'error')
     } finally {
@@ -83,29 +109,61 @@ export default function Sidebar() {
 
       <div className={`card ${styles.recentCard}`}>
         <div className={styles.cardHead}>
-          <span className={styles.cardTitle}>最近打开</span>
-          <button className={styles.linkBtn} disabled={clearing} onClick={clearRecent}>
-            {clearing ? '清空中…' : '清空记录'}
-          </button>
+          <span className={styles.cardTitle}>快捷打开</span>
+          {recent.length > 0 && (
+            <button className={styles.linkBtn} disabled={clearing || !connected} onClick={clearRecent}>
+              {clearing ? '清空中…' : '清空记录'}
+            </button>
+          )}
         </div>
-        <div className={styles.recentList}>
-          {recent.length ? (
-            recent.map((r) => (
+        {recent.length > 0 && (
+          <input
+            className={`input ${styles.searchInput}`}
+            aria-label="搜索快捷打开的整合包"
+            placeholder="搜索整合包…"
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); setVisibleCount(RECENT_PAGE_SIZE) }}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') { setQuery(''); setVisibleCount(RECENT_PAGE_SIZE) }
+            }}
+            spellCheck={false}
+          />
+        )}
+        <div className={styles.recentList} aria-label="快捷打开列表" aria-busy={Boolean(opening)}>
+          {shown.length ? (
+            shown.slice(0, visibleCount).map((r) => (
               <motion.button
                 key={r.path}
                 className={styles.recentRow}
                 title={r.path}
-                disabled={Boolean(opening)}
+                disabled={Boolean(opening) || !connected}
                 data-pending={opening === r.path || undefined}
+                data-quick-open={r.name}
                 onClick={() => void openPack(r.path)}
               >
-                {opening === r.path ? '打开中…' : r.name}
+                <span className={styles.recentName}>
+                  {opening === r.path ? '打开中…' : r.name}
+                </span>
+                {r.mtime ? (
+                  <span className={styles.recentTime}>
+                    {formatMtime(r.mtime)}
+                  </span>
+                ) : null}
               </motion.button>
             ))
+          ) : recent.length ? (
+            <div className={styles.empty}>没有匹配的整合包</div>
           ) : (
-            <div className={styles.empty}>暂无记录</div>
+            <div className={styles.empty}>
+              还没有打开过整合包。<br />打开后，同 versions 文件夹里可识别的实例会列在这里。
+            </div>
           )}
         </div>
+        {shown.length > visibleCount && (
+          <button className={styles.loadMore} onClick={() => setVisibleCount((n) => n + RECENT_PAGE_SIZE)}>
+            显示更多（{Math.min(visibleCount, shown.length)} / {shown.length}）
+          </button>
+        )}
       </div>
 
       <div className={`card ${styles.moreCard}`}>

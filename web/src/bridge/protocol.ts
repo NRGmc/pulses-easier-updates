@@ -188,6 +188,8 @@ export interface DevSnapshot {
   specials: DevSpecial[];
   /** 导出预设名称（保存在程序配置里；空表示还没存过） */
   presets: string[];
+  /** 当前顶层导出选择的来源（首次 / 上次成功导出 / 预设 / 用户已调整） */
+  selectionOrigin?: 'initial' | 'remembered' | 'preset' | 'custom';
   hasCfKey: boolean;
   /** CurseForge Key 从哪来：内置默认 / 用户自己填的 / 被环境变量关掉 */
   cfKeySource: 'user' | 'builtin' | 'off';
@@ -242,4 +244,6 @@ export interface UpdatePackInfo {
 export interface RecentPack {
   name: string;
   path: string;
+  /** 目录修改时间（秒）——快捷打开按它倒序 */
+  mtime?: number;
 }

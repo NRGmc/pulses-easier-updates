@@ -20,6 +20,7 @@ from unittest import mock
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
 
+from recent_isolation import isolate_recent
 from app.core import database as db
 from app.core import eapack as eapack_mod
 from app.core import pack_lock
@@ -70,6 +71,7 @@ class FakeEngine:
 class ResumePendingCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="r1-"))
+        isolate_recent(self, self.tmp)
         db.create_database(self.tmp / "db")
         self.p = mock.patch.object(db, "_APP_CFG", self.tmp / "app-config.json")
         self.p.start(); self.addCleanup(self.p.stop)
@@ -162,6 +164,7 @@ class ResumePendingCase(unittest.TestCase):
 class StopDownloadCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="r4-"))
+        isolate_recent(self, self.tmp)
         db.create_database(self.tmp / "db")
         self.p = mock.patch.object(db, "_APP_CFG", self.tmp / "app-config.json")
         self.p.start(); self.addCleanup(self.p.stop)

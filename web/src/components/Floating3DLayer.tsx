@@ -6,7 +6,7 @@
  * 2. 按住标题区可以自由拖动，跟手、越界有橡皮筋阻尼，松手弹回可视区；
  * 3. 一条贝塞尔连线从主条目连到浮层，拖动时实时跟随，表明从属关系；
  * 4. 指针进出由调用方决定开合，拖拽期间不会因为离开行而收起；
- * 5. 只用 transform / opacity / left-top 做动画，Esc 收起，滚动时重新贴回。
+ * 5. 动画只用 transform / opacity，Esc 收起，滚动时重新贴回。
  */
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -49,15 +49,26 @@ function elastic(value: number, min: number, max: number): number {
   return value
 }
 
-function computePos(anchor: HTMLElement, width: number, height: number, overlap: number): Pos {
+function computePos(anchor: HTMLElement, width: number, height: number, overlap: number, preferRight = false): Pos {
   const rect = anchor.getBoundingClientRect()
   const vw = window.innerWidth
   const vh = window.innerHeight
-  const w = Math.min(width, vw - EDGE * 2)
+  let w = Math.max(0, Math.min(width, vw - EDGE * 2))
   // 左边缘压在行的策略区里：不用把鼠标移到表的右边外面
   let left = rect.right - Math.min(overlap, Math.max(48, rect.width * 0.45))
-  // 右边放不下就翻到左边（先判断再夹紧，别先夹到右边界导致永远判定"放得下"）
-  if (left + w > vw - EDGE) left = rect.left - w - GAP
+  // 详情 peek 保持原有翻转；动态子项则优先使用右侧可用空间。
+  if (preferRight) {
+    // 子项始终优先从行名右侧展开；有空间时缩窄卡片，而非突然翻到左边。
+    const rightStart = rect.right + GAP
+    const available = vw - EDGE - rightStart
+    if (available >= Math.min(280, w)) {
+      left = rightStart
+      w = Math.min(w, available)
+    } else {
+      // 极窄窗口无法并排时才重叠，仍不越过左侧边缘。
+      left = Math.max(rect.left, vw - EDGE - w)
+    }
+  } else if (left + w > vw - EDGE) left = rect.left - w - GAP
   left = clamp(left, EDGE, vw - w - EDGE)
   const h = Math.min(height || 380, vh - EDGE * 2)
   let top = rect.top - 16
@@ -97,6 +108,8 @@ export default function Floating3DLayer({
     id: number
     sx: number
     sy: number
+    ox: number
+    oy: number
   } | null>(null)
   // 拖动偏移：弹簧跟随（不是硬贴指针），松手后带阻尼回弹到可视区
   const posRef = useRef<Pos | null>(null)
@@ -129,12 +142,14 @@ export default function Floating3DLayer({
     const off = offRef.current
     const left = base.left + off.x
     const top = base.top + off.y
-    const sx = a.left + Math.min(Math.max(a.width * 0.5, 220), 460)
+    const toRight = left + base.width / 2 >= a.left + a.width / 2
+    const sx = toRight ? a.right : a.left
     const sy = a.top + a.height / 2
-    const ex = left + 2
+    const ex = toRight ? left + 2 : left + base.width - 2
     const ey = top + Math.min(34, h / 2)
     const bend = Math.max(36, Math.abs(ex - sx) * 0.45)
-    const d = `M ${sx} ${sy} C ${sx + bend} ${sy}, ${ex - bend} ${ey}, ${ex} ${ey}`
+    const direction = toRight ? 1 : -1
+    const d = `M ${sx} ${sy} C ${sx + bend * direction} ${sy}, ${ex - bend * direction} ${ey}, ${ex} ${ey}`
     path.setAttribute('d', d)
     startDotRef.current?.setAttribute('cx', String(sx))
     startDotRef.current?.setAttribute('cy', String(sy))
@@ -152,8 +167,8 @@ export default function Floating3DLayer({
 
   const sync = useCallback(() => {
     if (!anchor || movedRef.current) return
-    commitPos(computePos(anchor, width, measuredHeightRef.current || height, overlap))
-  }, [anchor, width, height, overlap, commitPos])
+    commitPos(computePos(anchor, width, measuredHeightRef.current || height, overlap, kind === 'sub'))
+  }, [anchor, width, height, overlap, kind, commitPos])
 
   // 不用 offsetWidth/offsetHeight：那会强制同步布局，拖动时每帧两次。
   const bounds = useCallback(() => {
@@ -175,6 +190,14 @@ export default function Floating3DLayer({
     const { x, y } = offRef.current
     host.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`
     updateConnector()
+    // transform 不触发 ResizeObserver；拖动时安全走廊也必须跟着真实位置走。
+    const base = posRef.current
+    if (base) {
+      const h = measuredHeightRef.current
+      onGeometryRef.current?.({ left: base.left + x, top: base.top + y,
+        right: base.left + x + base.width, bottom: base.top + y + h,
+        width: base.width, height: h })
+    }
   }, [updateConnector])
 
   const step = useCallback((now: number) => {
@@ -212,7 +235,7 @@ export default function Floating3DLayer({
     rafRef.current = requestAnimationFrame(step)
   }, [step])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     posRef.current = pos
   }, [pos])
 
@@ -247,7 +270,8 @@ export default function Floating3DLayer({
       rafRef.current = 0
     }
     if (open) {
-      commitPos(computePos(anchor!, width, measuredHeightRef.current || height, overlap))
+      if (hostRef.current) hostRef.current.style.transform = ''
+      commitPos(computePos(anchor!, width, measuredHeightRef.current || height, overlap, kind === 'sub'))
       updateConnector()
     }
     // anchor 换人时才重置；width/height 变化走下面的常规同步
@@ -265,6 +289,7 @@ export default function Floating3DLayer({
       cancelAnimationFrame(raf)
       raf = requestAnimationFrame(() => {
         measureAnchor()
+        sync()
         updateConnector()
       })
     }
@@ -296,7 +321,7 @@ export default function Floating3DLayer({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [open])
+  }, [open, Boolean(pos)])
 
   // 安全三角需要的是“屏幕上实际可见”的浮层矩形，包含拖动后的位移。
   useEffect(() => {
@@ -395,12 +420,18 @@ export default function Floating3DLayer({
       x: clamp(targetRef.current.x, Math.min(minX, maxX), Math.max(minX, maxX)),
       y: clamp(targetRef.current.y, Math.min(minY, maxY), Math.max(minY, maxY)),
     }
-    settleRef.current = true
-    kick()
+    settleRef.current = !reduce
+    if (reduce) {
+      offRef.current = { ...targetRef.current }
+      velRef.current = { x: 0, y: 0 }
+      applyOffset()
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    } else kick()
     movedRef.current = true
     setMoved(true)
     onDragChange?.(false)
-  }, [bounds, kick, onDragChange])
+  }, [bounds, kick, onDragChange, reduce, applyOffset])
 
   const onPointerDown = (e: React.PointerEvent) => {
     const target = e.target as HTMLElement
@@ -410,10 +441,10 @@ export default function Floating3DLayer({
     if (!host) return
     e.preventDefault()
     e.currentTarget.setPointerCapture?.(e.pointerId)
-    dragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY }
+    dragRef.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: offRef.current.x, oy: offRef.current.y }
     draggingRef.current = true
     settleRef.current = false
-    kick()
+    if (!reduce) kick()
     onDragChange?.(true)
   }
 
@@ -422,10 +453,13 @@ export default function Floating3DLayer({
     if (!d || d.id !== e.pointerId) return
     const { minX, maxX, minY, maxY } = bounds()
     targetRef.current = {
-      x: elastic(e.clientX - d.sx, minX, maxX),
-      y: elastic(e.clientY - d.sy, minY, maxY),
+      x: elastic(d.ox + e.clientX - d.sx, minX, maxX),
+      y: elastic(d.oy + e.clientY - d.sy, minY, maxY),
     }
-    kick()
+    if (reduce) {
+      offRef.current = { ...targetRef.current }
+      applyOffset()
+    } else kick()
   }
 
   const onPointerUp = (e: React.PointerEvent) => {
@@ -436,9 +470,9 @@ export default function Floating3DLayer({
   const motionProps = useMemo(() => {
     if (reduce) {
       return {
-        initial: { opacity: 0, filter: 'blur(3px)' },
-        animate: { opacity: 1, filter: 'blur(0px)' },
-        exit: { opacity: 0, filter: 'blur(2px)', transition: { duration: 0.1 } },
+        initial: { opacity: 0 },
+        animate: { opacity: 1 },
+        exit: { opacity: 0, transition: { duration: 0.1 } },
         transition: { duration: 0.14 },
       }
     }
@@ -467,9 +501,9 @@ export default function Floating3DLayer({
             <motion.path
               ref={pathRef}
               className={styles.connectorPath}
-              initial={{ pathLength: 0, opacity: 0 }}
+              initial={reduce ? { opacity: 0 } : { pathLength: 0, opacity: 0 }}
               animate={{ pathLength: 1, opacity: 1 }}
-              transition={{ duration: 0.38, ease: [0.22, 1, 0.36, 1] }}
+              transition={{ duration: reduce ? 0.1 : 0.38, ease: [0.22, 1, 0.36, 1] }}
             />
             <circle ref={startDotRef} r={2.4} className={styles.connectorDot} />
             <circle ref={endDotRef} r={3.4} className={styles.connectorDotEnd} />

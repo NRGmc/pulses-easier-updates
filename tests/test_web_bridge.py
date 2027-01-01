@@ -14,6 +14,9 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import stubs
+from recent_isolation import isolate_recent
+
 from app.core import database as db
 from app.core import eapack as eapack_mod
 from app.core.mrpack import merge_files, parse_mrpack
@@ -27,9 +30,26 @@ def _write(p: Path, text: str) -> None:
     p.write_text(text, encoding="utf-8")
 
 
-class BridgeContract(unittest.TestCase):
+class _UserStateCase(unittest.TestCase):
+    """程序级 config.json 也隔离；不能把测试 db_path 写进玩家配置。"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._user_tmp = tempfile.TemporaryDirectory(prefix="pe-bridge-user-")
+        cls._restore_user = stubs.isolate_user_dirs(cls._user_tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._restore_user()
+        cls._user_tmp.cleanup()
+        super().tearDownClass()
+
+
+class BridgeContract(_UserStateCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-bridge-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         db.set_db_path(dbdir)
@@ -252,7 +272,7 @@ class SupervisedLaunchCase(unittest.TestCase):
             self.assertIsNone(self.launch.run_supervised(entry="/tmp/x.py"))
 
 
-class E2eBridgeCase(unittest.TestCase):
+class E2eBridgeCase(_UserStateCase):
     """端到端专用口子（e2e.config / e2e.fs / e2e.can_close / e2e_report）。
 
     它们只在 PULSES_E2E=1 时注册：产品里既没有这些方法，也读不到夹具目录
@@ -262,6 +282,7 @@ class E2eBridgeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-e2e-api-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolate_recent(self, self.tmp)
         self.work = self.tmp / "work"
         self.pack = self.work / "versions" / "E2EPack"
         _write(self.pack / "mods" / "old.jar", "OLD")

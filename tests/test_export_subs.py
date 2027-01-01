@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 import packread
+from recent_isolation import isolate_recent
 
 from app.config import Strategy
 from app.core import database as db
@@ -43,6 +44,7 @@ class DevSubScopeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-subs-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG", self.tmp / "app-config.json")
@@ -211,6 +213,32 @@ class DevSubScopeCase(unittest.TestCase):
         self.assertEqual(estimate["bytes"], len("A") + len("WB") + len("photo"))
         self.assertEqual(estimate["files"], snap["instance"]["totals"]["files"])
 
+    def test_memory_restores_child_choices_after_parent_regains_scope(self):
+        from app.core import export_presets
+        self.open(self.pack)
+        f = self.ctl.dev
+        f.set_strategy("saves", "跳过重名")
+        f.set_sub("saves/WorldA", checked=False)
+        f.set_scope(["mods"])            # 父目录这次不导出
+        export_presets.save_memory(str(self.pack), f._preset_payload())
+        f.import_instance(str(self.pack))
+        snap = f.set_scope(["mods", "saves"])
+        self.assertFalse(self.sub(snap, "saves", "WorldA")["checked"])
+        self.assertTrue(self.sub(snap, "saves", "WorldB")["checked"])
+        self.assertEqual(self.row(snap, "saves")["current"], "跳过重名")
+
+    def test_deleted_child_is_not_resurrected_from_export_memory(self):
+        from app.core import export_presets
+        self.open(self.pack)
+        f = self.ctl.dev
+        f.set_sub("saves/WorldA", checked=False)
+        export_presets.save_memory(str(self.pack), f._preset_payload())
+        shutil.rmtree(self.pack / "saves" / "WorldA")
+        f.import_instance(str(self.pack))
+        snap = f.set_scope(["mods", "saves"])
+        rows = next(r for r in snap["strategies"] if r["name"] == "saves")["subs"]
+        self.assertNotIn("WorldA", [x["name"] for x in rows])
+        self.assertTrue(all(x["files"] > 0 for x in rows))
     def test_new_instance_does_not_inherit_previous_scope_or_world_choices(self):
         self.open(self.pack)
         self.api.invoke("dev.strategy.set", {"name": "saves", "excluded": False})

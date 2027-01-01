@@ -67,10 +67,12 @@ class AppController:
         return state
 
     def _recent_list(self) -> list[dict]:
+        """复用 recent 校验时的 mtime；快照不重新扫描 versions 兄弟。"""
         out = []
         try:
-            for p in recent.load_recent():
-                out.append({"name": Path(p).name, "path": str(p)})
+            for p, mtime in recent.recent_entries():
+                out.append({"name": Path(p).name, "path": str(p),
+                            "mtime": mtime})
         except Exception:                              # noqa: BLE001, S110
             pass
         return out

@@ -502,7 +502,8 @@ async function basicSuite() {
   // 第一步标题本身包含「导出内容」，这里只确认旧的独立面板不再出现
   check(!(await bodyText()).includes('「导出内容」'), '旧的「导出内容」面板已移除')
 
-  // ---- 特殊导出选项：扫到才出现，默认一个都不勾 ----
+  // ---- 特殊导出选项：扫到才出现；顶层文件夹首启全选 ----
+  // 截图是顶层目录，范围默认勾选，但特殊内容默认仍关闭。
   mkdirSync(join(fixture.pack, 'screenshots'), { recursive: true })
   writeFileSync(join(fixture.pack, 'optionsof.txt'), 'fov:90\n')
   writeFileSync(join(fixture.pack, 'mods', 'extra.jar.disabled'), 'DISABLED')
@@ -514,8 +515,12 @@ async function basicSuite() {
   const specialKeys = (dev?.specials ?? []).map((x) => x.key)
   check(['optifine', 'mods-disabled', 'screenshots'].every((k) => specialKeys.includes(k)),
         '特殊导出选项只列出扫到的内容', JSON.stringify(specialKeys))
-  check((dev?.specials ?? []).every((x) => x.checked === false),
-        '特殊导出选项默认都不勾', JSON.stringify((dev?.specials ?? []).map((x) => [x.key, x.checked])))
+  {
+    const byKey = Object.fromEntries((dev?.specials ?? []).map((x) => [x.key, x.checked]))
+    check(byKey.optifine === false && byKey['mods-disabled'] === false && byKey.screenshots === false,
+      '顶层全选不自动开启特殊导出选项',
+      JSON.stringify((dev?.specials ?? []).map((x) => [x.key, x.checked])))
+  }
   check(await waitBody(/特殊导出选项/), '右栏出现「特殊导出选项」')
   {
     const rows = Object.fromEntries((dev?.strategies ?? []).map((r) => [r.name, r]))
@@ -682,32 +687,33 @@ async function basicSuite() {
   const presetBar = page.locator('[data-preset-bar]')
   check(await presetBar.count() === 1, '导出预设栏存在')
   const presetSelect = presetBar.locator('select[aria-label="导出预设"]')
-  await presetBar.getByRole('button', { name: '另存为…', exact: true }).click()
+  await presetBar.getByRole('button', { name: '新建预设…', exact: true }).click()
   const presetInput = presetBar.locator('input[aria-label="导出预设名称"]')
   await presetInput.fill('E2E 导出预设')
-  await presetBar.getByRole('button', { name: '保存', exact: true }).click()
+  await presetBar.getByRole('button', { name: '创建预设', exact: true }).click()
   check(await waitFor(async () =>
     (await presetSelect.inputValue()) === 'E2E 导出预设', 10000),
   '导出预设已保存并被选中')
   const cfg0 = (await devState())?.strategies.find((r) => r.name === 'config')?.current
   const cfgAlt = cfg0 === '替换重名' ? '跳过重名' : '替换重名'
   await call('dev.strategy.set', { name: 'config', value: cfgAlt }, '改策略（预设测试）')
-  await presetSelect.selectOption('')
   await presetSelect.selectOption('E2E 导出预设')
+  await presetBar.getByRole('button', { name: '应用预设', exact: true }).click()
   check(await waitFor(async () => (await devState())?.strategies
     ?.find((r) => r.name === 'config')?.current === cfg0, 15000),
   '套用导出预设恢复策略', String(cfg0))
   await call('dev.strategy.set', { name: 'config', value: cfgAlt }, '再改策略（保存修改）')
-  await presetBar.getByRole('button', { name: '保存修改', exact: true }).click()
-  await sleep(1200)
+  await presetBar.getByRole('button', { name: '保存到所选预设…', exact: true }).click()
+  await presetBar.getByRole('button', { name: '确认覆盖', exact: true }).click()
+  await sleep(600)
   await call('dev.strategy.set', { name: 'config', value: cfg0 }, '把策略改回去')
-  await presetSelect.selectOption('')
   await presetSelect.selectOption('E2E 导出预设')
+  await presetBar.getByRole('button', { name: '应用预设', exact: true }).click()
   check(await waitFor(async () => (await devState())?.strategies
     ?.find((r) => r.name === 'config')?.current === cfgAlt, 15000),
   '保存修改写入预设', String(cfgAlt))
-  page.once('dialog', (d) => d.accept())
-  await presetBar.getByRole('button', { name: '删除', exact: true }).click()
+  await presetBar.getByRole('button', { name: '删除预设…', exact: true }).click()
+  await presetBar.getByRole('button', { name: '确认删除', exact: true }).click()
   check(await waitFor(async () => (await devState())?.presets?.length === 0, 15000),
         '导出预设已删除')
 

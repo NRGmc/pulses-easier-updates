@@ -8,6 +8,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest import mock
+from recent_isolation import isolate_recent
 
 from app.core import database as db
 from app.core import eapack as eapack_mod
@@ -24,6 +25,7 @@ def _write(p: Path, text: str) -> None:
 class DevExportCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-dev-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         # 隔离应用配置：别的用例的后台线程不能改到我们用的库
@@ -163,6 +165,7 @@ class DevExportCase(unittest.TestCase):
 class SettingsAndResumeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-misc-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         # 隔离应用配置：别的用例的后台线程不能改到我们用的库

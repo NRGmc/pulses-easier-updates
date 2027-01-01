@@ -65,6 +65,42 @@ class ExportPresetsCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             export_presets.save("p", ["not", "a", "dict"])
 
+    def test_failed_write_is_reported(self):
+        with mock.patch.object(db, "_atomic_write_text", return_value=False):
+            with self.assertRaises(OSError):
+                export_presets.save("p", self.payload())
+            with self.assertRaises(OSError):
+                export_presets.save_memory(str(self.tmp), self.payload())
+
+    def test_memory_is_detached_and_namespaced(self):
+        export_presets.save("p", self.payload())
+        export_presets.save_memory(str(self.tmp / "Pack"), self.payload())
+        got = export_presets.get_memory(str(self.tmp / "Pack"))
+        got["scope"].clear()
+        self.assertEqual(export_presets.get_memory(str(self.tmp / "Pack"))["scope"],
+                         ["mods", "config"])
+        self.assertEqual(export_presets.names(), ["p"])
+        self.assertIsNone(export_presets.get_memory(str(self.tmp / "Other")))
+
+    def test_corrupt_config_is_not_clobbered(self):
+        path = self.tmp / "config.json"
+        path.write_text("{broken", encoding="utf-8")
+        before = path.read_bytes()
+        with self.assertRaises(OSError):
+            export_presets.save("p", self.payload())
+        with self.assertRaises(OSError):
+            export_presets.save_memory(str(self.tmp), self.payload())
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(export_presets.names(), [])
+
+    def test_malformed_memory_is_ignored_without_crashing(self):
+        key = export_presets._memory_key(str(self.tmp / "Pack"))
+        (self.tmp / "config.json").write_text(json.dumps({
+            "export_memory": {key: {"scope": ["mods"], "subs": [None]}}}),
+            encoding="utf-8")
+        got = export_presets.get_memory(str(self.tmp / "Pack"))
+        self.assertEqual(got["subs"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

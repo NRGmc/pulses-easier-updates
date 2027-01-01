@@ -12,6 +12,7 @@ eapack.py — 导出标准更新包（.eapack）
 
 import json
 import os
+import threading
 import zipfile
 from collections.abc import Callable
 from datetime import datetime
@@ -32,6 +33,10 @@ from .mrpack import (
 )
 
 EAPACK_FORMAT_VERSION = 1
+
+
+class _ExportCancelled(Exception):
+    pass
 
 SETTINGS_FILE = "ea_settings.json"
 HASHES_FILE = "ea_hashes.json"
@@ -136,7 +141,11 @@ def export_eapack(
     opts: dict | None = None,
     log: Callable[[str, str], None] | None = None,
     progress: Callable[[int, int, str], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> Path | None:
+    def _stopped() -> bool:
+        return cancel is not None and cancel.is_set()
+
     def _log(level: str, msg: str):
         if log:
             log(level, msg)
@@ -168,6 +177,9 @@ def export_eapack(
     # options.txt 里是键位/画质/音量，随包分发只会覆盖玩家自己的设置。
 
     try:
+        if _stopped():
+            _log("warn", "已取消导出")
+            return None
         # 源包可能把 index 与 overrides 放在一层子目录里（launcher 导出很常见）。
         # 旧实现在这里只认根级 overrides/，于是嵌套源包会被导出成
         # "只有 index + 空 overrides/" 的残包 —— overrides 全部静默丢失。
@@ -199,6 +211,8 @@ def export_eapack(
 
             index_hashes: dict[str, dict] = {}
             for item in merged_files:
+                if _stopped():
+                    raise _ExportCancelled()
                 p = item.get("path", "")
                 if not p:
                     continue
@@ -254,6 +268,9 @@ def export_eapack(
         }
         step += 1
 
+        if _stopped():
+            raise _ExportCancelled()
+
         # 4) 写 ZIP（先写临时文件，成功后再原子替换到目标路径）
         _prog(step, total_steps, "写入更新包")
         _log("info", f"写入 {out_path.name}...")
@@ -290,6 +307,8 @@ def export_eapack(
             # 4.2) overrides/
             wrote_override = False
             for p in override_files:
+                if _stopped():
+                    raise _ExportCancelled()
                 rel = p.relative_to(ovr)
                 arcname = OVERRIDES_DIR + "/" + rel.as_posix()
                 writer.add_file(arcname, p)
@@ -326,6 +345,8 @@ def export_eapack(
                                  inline=True)
 
             # 4.6) 签名 + ea_manifest.json（签名用写时记录的 sha1，不重读包）
+            if _stopped():
+                raise _ExportCancelled()
             writer.finish(settings, manifest,
                           tamper_proof=bool(opts.get("tamper_proof")))
             step += 1
@@ -338,6 +359,12 @@ def export_eapack(
                 pass
             raise
 
+        if _stopped():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise _ExportCancelled()
         try:
             os.replace(tmp_path, out_path)
         except OSError as e:
@@ -352,6 +379,9 @@ def export_eapack(
         _prog(total_steps, total_steps, "完成")
         _log("info", f"导出完成：{out_path}")
         return out_path
+    except _ExportCancelled:
+        _log("warn", "已取消导出")
+        return None
     except Exception as e:  # noqa: BLE001
         _log("error", f"导出失败：{e}")
         return None

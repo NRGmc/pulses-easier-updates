@@ -7,11 +7,11 @@ fixture_server.py — 功能测试用的本地 HTTP 源。
   /norange/<name>   忽略 Range，永远返回 200 + 完整正文（必须被识别并拒绝）
   /stall/<name>     发完响应头后只发一点点就挂住（触发 stall_timeout）
   /slow/<name>      以极低速度滴数据（触发 min_speed_bps 速度窗口）
-  /missing/<name>   404 + HTML 错误页（必须不落盘）
+  /missing/<name>   404 + HTML 错误页（?code=410 可测 Gone；必须不落盘）
   /boom/<name>      503（可重试状态码）
   /flaky/<name>     前 N 次 500，之后正常（N 由模块级 FLAKY_FAILS 控制）
   /chunked/<name>   不带 Content-Length 的分块传输（未知大小）
-  /redirect/<name>  302 跳到 /data/<name>
+  /redirect/<name>  302 跳到 /data/<name>（?code=308 可测永久重定向）
   /truncate/<name>  声明 Content-Length 但少发若干字节，然后正常关闭
 """
 
@@ -257,7 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             elif kind == "slow":
                 self._serve_slow(body)
             elif kind == "missing":
-                self._send_body(b"<html>404 not found</html>", status=404)
+                self._send_body(b"<html>not found</html>",
+                                status=410 if params.get("code") == "410" else 404)
             elif kind == "boom":
                 self._send_body(b"service unavailable", status=503)
             elif kind == "flaky":
@@ -274,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
             elif kind == "chunked":
                 self._serve_chunked(body)
             elif kind == "redirect":
-                self.send_response(302)
+                self.send_response(308 if params.get("code") == "308" else 302)
                 self.send_header(
                     "Location", f"/data/{name}?size={size}")
                 self.send_header("Content-Length", "0")

@@ -23,6 +23,7 @@ from app.core import instance_scan
 from app.ui_web.api import Api
 from app.ui_web.controller import AppController
 from app.ui_web.events import EventBus
+from recent_isolation import isolate_recent
 
 
 def _write(p: Path, text: str = "x") -> None:
@@ -34,6 +35,7 @@ class DevOpenCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-devopen-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG", self.tmp / "app-config.json")

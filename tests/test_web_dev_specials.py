@@ -14,7 +14,9 @@ from unittest import mock
 from app.core import database as db
 from app.ui_web.api import Api
 from app.ui_web.controller import AppController
+from app.ui_web import dev as dev_mod
 from app.ui_web.events import EventBus
+from recent_isolation import isolate_recent
 
 
 def _write(p: Path, text: str = "x") -> None:
@@ -26,6 +28,7 @@ class DevSpecialsCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-devspec-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG", self.tmp / "app-config.json")
@@ -80,14 +83,19 @@ class DevSpecialsCase(unittest.TestCase):
         snap = self.open(self.pack)
         keys = [s["key"] for s in snap["specials"]]
         self.assertEqual(keys, ["optifine", "mods-disabled", "jei", "screenshots"])
-        self.assertTrue(all(s["checked"] is False for s in snap["specials"]))
+        # 顶层目录全选不会隐式打开右栏的特殊内容。
+        specials = {s["key"]: s["checked"] for s in snap["specials"]}
+        self.assertFalse(specials["screenshots"])
+        self.assertFalse(specials["optifine"])
+        self.assertFalse(specials["mods-disabled"])
+        self.assertFalse(specials["jei"])
         self.assertEqual(snap["specials"][0]["files"], 1)
         # 默认不导出，但要在第一步里看得见（以 excluded 标记），不能悄悄消失
         rows = {r["name"]: r for r in snap["strategies"]}
         self.assertIn("optionsof.txt", rows)
         self.assertTrue(rows["optionsof.txt"]["excluded"])
         self.assertIn("screenshots", rows)
-        self.assertTrue(rows["screenshots"]["excluded"])
+        self.assertFalse(rows["screenshots"]["excluded"], "顶层文件夹首次全选，特殊项仍独立关闭")
 
     def test_enabling_optifine_brings_file_into_scope(self):
         before = self.open(self.pack)
@@ -110,6 +118,22 @@ class DevSpecialsCase(unittest.TestCase):
         snap = self.api.invoke("dev.rule.set", {"key": "screenshots", "value": True})["data"]
         self.assertIn("screenshots", self.names(snap))
         self.assertEqual(next(s for s in snap["specials"] if s["key"] == "screenshots")["files"], 1)
+
+    def test_xaero_only_maps_are_detected_but_require_opt_in(self):
+        from app.core import export_rules
+        rel = ("XaeroWaypoints/waypoints.txt", "XaeroWorldMap/region.bin",
+               "xaero/local.txt")
+        for path in rel:
+            _write(self.pack / path, "map data")
+        snap = self.open(self.pack)
+        self.assertFalse(next(s for s in snap["specials"] if s["key"] == "maps")["checked"])
+        checked = [r["name"] for r in snap["strategies"] if not r["excluded"]]
+        self.api.invoke("dev.scope.set", {"included": checked})
+        for path in (*rel, "screenshots/2026-01-01.png"):
+            self.assertFalse(export_rules.should_keep(path, self.ctl.dev._current_rules()), path)
+        self.api.invoke("dev.rule.set", {"key": "maps", "value": True})
+        for path in rel:
+            self.assertTrue(export_rules.should_keep(path, self.ctl.dev._current_rules()), path)
 
     def test_disabled_mod_is_not_a_row_until_enabled(self):
         self.open(self.pack)
@@ -156,6 +180,7 @@ class DevSpecialsCase(unittest.TestCase):
 
         # 改一点东西再存：包含特殊项与策略修改
         self.api.invoke("dev.rule.set", {"key": "optifine", "value": True})
+        self.api.invoke("dev.rule.set", {"key": "screenshots", "value": False})
         self.api.invoke("dev.strategy.set",
                         {"name": "config", "value": "替换重名"})
         snap = self.api.invoke(
@@ -215,12 +240,15 @@ class DevSpecialsCase(unittest.TestCase):
     def test_export_preset_restores_scope(self):
         """预设必须包含文件夹勾选，而不只是策略。"""
         snap = self.open(self.pack)
+        self.assertEqual(snap["selectionOrigin"], "initial")
         before = snap["instance"]["totals"]["files"]
-        self.api.invoke("dev.scope.set", {"included": ["mods", "config"]})
+        snap = self.api.invoke("dev.scope.set", {"included": ["mods", "config"]})["data"]
+        self.assertEqual(snap["selectionOrigin"], "custom")
         self.api.invoke("dev.preset.save", {"name": "仅核心"})
         self.api.invoke("dev.scope.set",
                         {"included": ["mods", "config", "screenshots"]})
         snap = self.api.invoke("dev.preset.apply", {"name": "仅核心"})["data"]
+        self.assertEqual(snap["selectionOrigin"], "preset")
         rows = {r["name"]: r for r in snap["strategies"]}
         self.assertTrue(rows["screenshots"]["excluded"])
         self.assertFalse(rows["mods"]["excluded"])
@@ -228,6 +256,103 @@ class DevSpecialsCase(unittest.TestCase):
         # 预设名可被拒绝为空
         res = self.api.invoke("dev.preset.save", {"name": "  "})
         self.assertFalse(res["ok"])
+
+    def test_successful_export_memory_is_per_pack_and_not_draft(self):
+        from app.core import export_presets
+        self.open(self.pack)
+        f = self.ctl.dev
+        self.assertFalse(any(r["excluded"] for r in f.snapshot()["strategies"]
+                             if not r["isFile"]))
+        f.set_scope(["mods"])
+        f.set_strategy("mods", "跳过重名")
+        out = self.tmp / "remember.eapack"
+        def export_ok(root, staged, **kw):
+            staged.write_bytes(b"ok")
+            return staged
+        with mock.patch("app.ui_web.dev.inst_export.export_from_instance",
+                        side_effect=export_ok):
+            f.start_export(str(out))
+            f._thread.join(5)
+        self.assertEqual(f.phase, "done")
+        self.assertEqual(export_presets.get_memory(str(self.pack))["scope"], ["mods"])
+        # 只改草稿、取消或失败的导出，不能覆盖最后一次成功选择。
+        f.set_scope(["config"])
+        with mock.patch("app.ui_web.dev.inst_export.export_from_instance", return_value=None):
+            f.start_export(str(self.tmp / "failed.eapack"))
+            f._thread.join(5)
+        f.import_instance(str(self.pack))
+        self.assertEqual(f.snapshot()["selectionOrigin"], "remembered")
+        rows = {r["name"]: r for r in f.snapshot()["strategies"]}
+        self.assertFalse(rows["mods"]["excluded"])
+        self.assertTrue(rows["config"]["excluded"])
+        self.assertEqual(rows["mods"]["current"], "跳过重名")
+        other = self.tmp / "versions" / "Other"
+        _write(other / "mods" / "a.jar")
+        _write(other / "config" / "a.toml")
+        _write(other / "custom-folder" / "a.dat")
+        f.import_instance(str(other))
+        self.assertFalse(any(r["excluded"] for r in f.snapshot()["strategies"]
+                             if not r["isFile"]))
+        self.assertIsNone(export_presets.get_memory(str(other)))
+
+    def test_memory_missing_selected_directory_does_not_fallback_to_all(self):
+        from app.core import export_presets
+        self.open(self.pack)
+        f = self.ctl.dev
+        f.set_scope(["mods"])
+        export_presets.save_memory(str(self.pack), f._preset_payload())
+        shutil.rmtree(self.pack / "mods")
+        (self.pack / "mods").mkdir()  # 选择的目录还在，但无内容也不能变回全选。
+        f.import_instance(str(self.pack))
+        self.assertEqual(f.snapshot()["selectionOrigin"], "remembered")
+        rows = {r["name"]: r for r in f.snapshot()["strategies"]}
+        self.assertFalse(rows["mods"]["excluded"])
+        self.assertTrue(rows["config"]["excluded"])
+        self.assertEqual(f.estimate()["files"], 0)
+
+    def test_preset_duplicate_requires_explicit_overwrite(self):
+        self.open(self.pack)
+        self.assertTrue(self.api.invoke("dev.preset.save", {"name": "p"})["ok"])
+        self.assertFalse(self.api.invoke("dev.preset.save", {"name": "p"})["ok"])
+        self.assertTrue(self.api.invoke("dev.preset.save",
+                                       {"name": "p", "overwrite": True})["ok"])
+
+    def test_cancel_zip_export_does_not_remember_or_finish(self):
+        from app.core import export_presets
+        snap = self.open(self.zip)
+        self.assertEqual(snap["mode"], "zip")
+        f = self.ctl.dev
+        out = self.tmp / "cancelled.eapack"
+        out.write_bytes(b"previous good package")
+        real = dev_mod.eapack_mod.export_eapack
+        def wrapped(*a, **kw):
+            progress = kw["progress"]
+            def abort_first(done, total, label):
+                progress(done, total, label)
+                if f._cancel is not None:
+                    f._cancel.set()
+            kw["progress"] = abort_first
+            return real(*a, **kw)
+        f.set_scope([r["name"] for r in f.snapshot()["strategies"]
+                     if not r["excluded"]])
+        with mock.patch.object(dev_mod.eapack_mod, "export_eapack", side_effect=wrapped):
+            f.start_export(str(out))
+            f._thread.join(10)
+        self.assertEqual(f.phase, "idle")
+        self.assertEqual(out.read_bytes(), b"previous good package")
+        self.assertIsNone(export_presets.get_memory(str(self.zip)))
+
+    def test_zip_open_does_not_inherit_instance_rule_view(self):
+        self.open(self.pack)
+        snap = self.api.invoke("dev.rule.set",
+                               {"key": "optifine", "value": True})["data"]
+        def rule(snapshot, key):
+            return next(o for g in snapshot["ruleOptions"]
+                        for o in (g, *g["children"]) if o["key"] == key)["checked"]
+        self.assertTrue(rule(snap, "optifine"))
+        snap = self.open(self.zip)
+        self.assertEqual(snap["mode"], "zip")
+        self.assertFalse(rule(snap, "optifine"))
 
     def test_zip_source_has_no_specials(self):
         snap = self.open(self.zip)

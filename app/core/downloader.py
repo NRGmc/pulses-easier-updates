@@ -101,6 +101,11 @@ G15 回调语义收紧（v0.5.0）：
     只在 download_files 返回后才能回填，中止时统计偏低）。
   - 现在 on_file_done 只在**成功**时触发；失败/中止走 on_file_failed。
     进度回调也从 done_lock 里移出，避免在持锁期间调用外部代码。
+
+G16 字节进度真正按 100ms 节流：
+  - 高水位仍逐块更新，但新字节不再绕过节流；收尾强制上报最终值。
+  - 使用单调时钟，不改下载并发、磁盘限制、慢速/停滞和完整性校验策略。
+  - 404/410 明确缺失的源直接换下一个 URL，不再重复请求、退避或尝试分片。
 """
 
 import hashlib
@@ -131,7 +136,7 @@ ENGINE_NAME_CN = "锐驰引擎"
 ENGINE_FULL_NAME = f"{ENGINE_NAME}（{ENGINE_NAME_CN}）"
 ENGINE_DESCRIPTION = "多源并发下载引擎"
 # 引擎自身的迭代号（与程序版本解耦：程序版本变了引擎不一定变）
-ENGINE_BUILD = "G15"
+ENGINE_BUILD = "G16"
 
 
 # 下载源显示名（面板里只展示名称，点击才用浏览器打开）
@@ -770,6 +775,7 @@ class _PartResult:
     range_unsupported: bool = False
     status_retryable: bool = False
     bytes_written: int = 0
+    source_missing: bool = False
 
 
 # ----------------------------------------------------------------------
@@ -1194,16 +1200,16 @@ class _FileProgress:
         cb = self._byte_cb
         if cb is None:
             return
-        now_ms = time.time() * 1000.0
-        raised = False
+        now_ms = time.monotonic() * 1000.0
         with self._lock:
             cur = self._done + sum(self._inflight.values())
             if cur > self._high:
                 self._high = cur
-                raised = True
             cur = self._high
-            if not force and not raised \
-                    and now_ms - self._last_ms < self._report_ms:
+            # 高水位仍逐块更新，但不能因为收到新字节就绕过节流：
+            # 否则 UI 回调会在下载线程里按每次 read1 执行，拖慢写盘。
+            # 收尾用 force=True 保证最终值不会被吞掉。
+            if not force and now_ms - self._last_ms < self._report_ms:
                 return
             self._last_ms = now_ms
         try:
@@ -1528,7 +1534,8 @@ def _try_single_url(url: str, target: Path, part: Path,
                 timeout=_num(opts, "connect_timeout", 10), opts=opts)
         except _HttpStatusError as e:
             return _PartResult(False, str(e),
-                               status_retryable=(e.kind == "retry"))
+                               status_retryable=(e.kind == "retry"),
+                               source_missing=e.status in (404, 410))
         except (urlerr.HTTPError, urlerr.URLError, OSError) as e:
             return _PartResult(False, f"{url} → 连接失败：{e}")
 
@@ -1601,6 +1608,8 @@ def _try_single_url(url: str, target: Path, part: Path,
                         fast_stall=fast_stall, hasher=hasher)
             except _AbortError as e:
                 n = start_at + written
+                if progress is not None:
+                    progress.report(force=True)
                 if written > 0 and _flag(opts, "part_meta_enabled", True):
                     _save_ranges(part, [(0, n - 1)], total_size)
                     if progress is not None:
@@ -2045,6 +2054,9 @@ def _download_multi_part(url: str, target: Path, task: DownloadTask,
                     failures.append(
                         _PartResult(False, f"分片内部异常：{e}"))
 
+    if progress is not None:
+        progress.report(force=True)
+
     if any(f.aborted for f in failures):
         _drop_ranges(part_file)
         try:
@@ -2203,6 +2215,7 @@ def _attempt_file_inner(task: DownloadTask, target_dir: Path,
             0, int(_num(opts, "retryable_status_retry", 1)))
         attempt = 0
         max_attempts = attempts_per_url
+        source_missing = False
         while attempt < max_attempts:
             if _is_abort(should_abort):
                 return _AttemptOutcome(False, "用户中止", aborted=True)
@@ -2230,6 +2243,10 @@ def _attempt_file_inner(task: DownloadTask, target_dir: Path,
                     pass
             else:
                 last_err = res.error
+                if res.source_missing:
+                    # 永久缺失不靠重连/分片恢复；保留其他状态码的原配额。
+                    source_missing = True
+                    break
                 # 5xx / 429 这类"服务器暂时不行"，额外给一次机会
                 if res.status_retryable and retryable_left > 0:
                     retryable_left -= 1
@@ -2238,6 +2255,10 @@ def _attempt_file_inner(task: DownloadTask, target_dir: Path,
             attempt += 1
             if attempt < max_attempts:
                 _sleep_backoff(opts, attempt)
+
+        if source_missing:
+            mirrors.note_failure(url)
+            continue
 
         # -------- 分片（后手，默认路径） --------
         if not multi_first:

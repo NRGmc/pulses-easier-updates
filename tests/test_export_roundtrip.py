@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from recent_isolation import isolate_recent
 
 from app.core import database as db
 from app.core import export_rules as R
@@ -41,6 +42,7 @@ def build_pack(root: Path) -> None:
 class ExportRoundtripCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-roundtrip-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG",
@@ -132,6 +134,7 @@ class IndexDownloadCase(unittest.TestCase):
         import threading as _th
 
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-rt-dl-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG",
@@ -206,6 +209,7 @@ class NoHashPackCase(unittest.TestCase):
         import threading as _th
 
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-rt-nohash-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG",
@@ -279,6 +283,7 @@ class MixedPackCase(unittest.TestCase):
         import threading as _th
 
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-rt-mix-"))
+        isolate_recent(self, self.tmp)
         dbdir = self.tmp / "db"
         db.create_database(dbdir)
         self._appcfg = mock.patch.object(db, "_APP_CFG",

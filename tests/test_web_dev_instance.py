@@ -2,14 +2,17 @@
 
 import json
 import tempfile
+import threading
 import unittest
 import zipfile
 
 import packread
+import stubs
 from pathlib import Path
 from unittest import mock
 
 from app.ui_web import dev as dev_mod
+from recent_isolation import isolate_recent
 
 
 class FakeBus:
@@ -47,6 +50,11 @@ def build_instance(root: Path) -> None:
 class InstanceModeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="pe-devi-"))
+        # 导出成功会记住此包的导出范围（程序级 config.json）；
+        # 不隔离就会把临时实例写进玩家的真实配置。
+        self._restore_user = stubs.isolate_user_dirs(self.tmp)
+        self.addCleanup(self._restore_user)
+        isolate_recent(self, self.tmp)
         self.root = self.tmp / "Pack"
         self.root.mkdir()
         build_instance(self.root)
@@ -61,7 +69,8 @@ class InstanceModeCase(unittest.TestCase):
         inst = snap["instance"]
         self.assertEqual(inst["name"], "Pack")
         self.assertEqual(inst["totals"]["files"], 2)
-        self.assertEqual({r["name"] for r in inst["rows"]}, {"mods", "config"})
+        self.assertEqual({r["name"] for r in inst["rows"]},
+                         {"mods", "config"})
         self.assertEqual(snap["strategies"][0]["name"], "config")
         rows = {r["name"]: r for r in snap["strategies"]}
         self.assertIn("智能剔除", rows["config"]["strategies"])
@@ -90,8 +99,15 @@ class InstanceModeCase(unittest.TestCase):
         self.assertLessEqual(info["pack_low"], info["pack_high"])
 
     def test_scan_respects_default_rules(self):
-        rows = {r["name"] for r in self.flow.snapshot()["instance"]["rows"]}
+        # 顶层文件夹首次全选，但特殊选项独立，未选的截图不会加入扫描。
+        snap = self.flow.snapshot()
+        rows = {r["name"] for r in snap["instance"]["rows"]}
         self.assertNotIn("screenshots", rows)
+        self.assertFalse(next(r for r in snap["strategies"]
+                             if r["name"] == "screenshots")["excluded"])
+        special = {s["key"]: s["checked"] for s in snap["specials"]}
+        self.assertFalse(special["screenshots"])
+        self.assertFalse(special.get("tacz-default-gun", False))
 
     def test_options_in_scope_for_pcl_completeness(self):
         (self.root / "options.txt").write_text("fov:0.5\n", encoding="utf-8")
@@ -146,7 +162,8 @@ class InstanceModeCase(unittest.TestCase):
             self.flow._worker_instance(out)
         settings = json.loads(packread.read(out, "ea_settings.json"))
         names = set(packread.names(out))
-        self.assertEqual(settings["recommended_strategies"], {"config": "智能剔除"})
+        self.assertEqual(settings["recommended_strategies"],
+                         {"config": "智能剔除", "screenshots": "替换重名"})
         self.assertFalse(any(n.startswith("overrides/mods/") for n in names))
 
     def test_excluded_root_file_is_not_packed(self):
@@ -279,6 +296,51 @@ class InstanceModeCase(unittest.TestCase):
         snap = self.flow.snapshot()
         self.assertEqual(snap["mode"], "zip")
         self.assertIsNone(snap["instance"])
+
+    def test_late_cancel_does_not_remember_or_report_done(self):
+        import threading
+        from app.core import export_presets
+        out = self.tmp / "late.eapack"
+        self.flow._cancel = threading.Event()
+        out.write_bytes(b"previous good package")
+        def exporter(root, staged, **kw):
+            staged.write_bytes(b"late")
+            self.flow._cancel.set()
+            return staged
+        with mock.patch.object(dev_mod.inst_export, "export_from_instance",
+                               side_effect=exporter):
+            self.flow._worker_instance(out)
+        self.assertEqual(self.flow.phase, "idle")
+        self.assertEqual(out.read_bytes(), b"previous good package")
+        self.assertIsNone(export_presets.get_memory(str(self.root)))
+
+    def test_root_file_special_toggle_tracks_scope_without_including_siblings(self):
+        (self.root / "optionsof.txt").write_text("fov", encoding="utf-8")
+        (self.root / "optionsshaders.txt").write_text("shaders", encoding="utf-8")
+        self.flow.import_instance(str(self.root))
+        snap = self.flow.set_scope(["mods", "optionsof.txt"])
+        specials = {x["key"]: x["checked"] for x in snap["specials"]}
+        self.assertTrue(specials["optifine"])
+        rules = self.flow._current_rules()
+        self.assertTrue(dev_mod.rules_mod.should_keep("optionsof.txt", rules))
+        self.assertFalse(dev_mod.rules_mod.should_keep("optionsshaders.txt", rules))
+        snap = self.flow.set_scope(["mods"])
+        self.assertFalse({x["key"]: x["checked"] for x in snap["specials"]}["optifine"])
+        self.assertTrue(next(r for r in snap["strategies"]
+                             if r["name"] == "optionsof.txt")["excluded"])
+
+    def test_cancel_preserves_existing_output(self):
+        out = self.tmp / "existing.eapack"
+        out.write_bytes(b"previous good package")
+        self.flow._cancel = threading.Event()
+        def exporter(*a, **kw):
+            self.flow._cancel.set()
+            return None
+        with mock.patch.object(dev_mod.inst_export, "export_from_instance",
+                               side_effect=exporter):
+            self.flow._worker_instance(out)
+        self.assertEqual(self.flow.phase, "idle")
+        self.assertEqual(out.read_bytes(), b"previous good package")
 
 
 if __name__ == "__main__":

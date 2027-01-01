@@ -141,9 +141,8 @@ function mockState(): AppState {
     version: '0.9.2',
     role: 'player',
     pack: null,
-    recent: [
-      { name: '1.20.1-Fabric', path: 'D:\\Games\\Minecraft\\PCL\\.minecraft\\versions\\1.20.1-Fabric' },
-    ],
+    // 首次启动/演示数据都不带「快捷打开」记录：真实记录只来自玩家打开过的整合包。
+    recent: [],
     settings: {},
     busy: false,
     job: null,

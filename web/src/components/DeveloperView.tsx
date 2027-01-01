@@ -84,10 +84,16 @@ export default function DeveloperView() {
   const [scope, setScope] = useState<Set<string>>(new Set())
   const [scopeBusy, setScopeBusy] = useState(false)
   const [estimate, setEstimate] = useState<{ files: number; bytes: number; pack_low: number; pack_high: number } | null>(null)
-  // 导出预设：当前选中的名字 / 另存为输入框
+  // 选择只改变目标，必须显式应用；覆盖和删除都在卡片内二次确认。
   const [presetName, setPresetName] = useState('')
   const [presetNaming, setPresetNaming] = useState(false)
   const [presetDraft, setPresetDraft] = useState('')
+  const [presetNotice, setPresetNotice] = useState('')
+  const [presetConfirm, setPresetConfirm] = useState<{ action: 'save' | 'delete'; name: string } | null>(null)
+  const presetSelectRef = useRef<HTMLSelectElement | null>(null)
+  const presetInputRef = useRef<HTMLInputElement | null>(null)
+  const presetCancelRef = useRef<HTMLButtonElement | null>(null)
+  const presetReturnRef = useRef<HTMLElement | null>(null)
   // 特殊导出选项的悬浮详情（同一套 3D 叠层）
   const [peek, setPeek] = useState<{ key: string; anchor: HTMLElement } | null>(null)
   const peekOpen = useRef<number | null>(null)
@@ -205,12 +211,14 @@ export default function DeveloperView() {
   }
 
   const hoverSub = (name: string, anchor: HTMLElement) => {
+    if (subDragging.current) return
     subHoverName.current = name
     const same = subMenu?.name === name
     clearSubTimers()
     if (same) return
     subLayer.current = null
     subOpen.current = window.setTimeout(() => {
+      subOpen.current = null
       // 140ms 内可能已经滚走了：别为看不见的行开浮层
       if (anchor.isConnected && isAnchorVisible(anchor)) {
         setSubMenu({ name, anchor, pinned: false })
@@ -234,8 +242,8 @@ export default function DeveloperView() {
   const closeSub = () => {
     const anchorEl = subMenu?.anchor
     closeSubNoFocus()
-    // 键盘用户关掉浮层后要回到触发的行，而不是被丢到页面开头
-    if (anchorEl?.isConnected) anchorEl.focus?.()
+    // 恢复焦点但不把用户手动滚动过的列表拉回去。
+    if (anchorEl?.isConnected) anchorEl.focus?.({ preventScroll: true })
   }
 
   // 浮层打开后继续跟踪真实指针；安全三角内取消关闭，走出去才收起。
@@ -284,6 +292,8 @@ export default function DeveloperView() {
 
     const onMove = (event: PointerEvent) => {
       if (subDragging.current) return
+      // 键盘进入或点击钉住后，由 Esc / 再点行名 / 点击外部关闭。
+      if (subMenu.pinned || document.activeElement?.closest('[data-kind="sub"]')) return
       const layer = subLayer.current
       if (!layer) return
       const point = { x: event.clientX, y: event.clientY }
@@ -365,14 +375,24 @@ export default function DeveloperView() {
     subDragging.current = false
     setStage('scope')
     setEstimate(null)
-  }, [dev?.instance?.root, dev?.source?.path])
+  }, [dev?.instance?.root, dev?.source?.path, dev?.sourceKey])
 
   // 换实例/换来源时不要把上一个包的预设名挂在新包上（会误以为还在用它）。
   useEffect(() => {
     setPresetName('')
     setPresetNaming(false)
     setPresetDraft('')
-  }, [dev?.instance?.root, dev?.source?.path])
+    setPresetNotice('')
+    setPresetConfirm(null)
+  }, [dev?.instance?.root, dev?.source?.path, dev?.sourceKey])
+
+  useLayoutEffect(() => {
+    if (presetConfirm) presetCancelRef.current?.focus({ preventScroll: true })
+    else if (presetNaming) {
+      presetInputRef.current?.focus({ preventScroll: true })
+      presetInputRef.current?.select()
+    }
+  }, [presetNaming, presetConfirm])
 
   useEffect(() => {
     const base = instance?.name ?? dev?.source?.name
@@ -421,7 +441,22 @@ export default function DeveloperView() {
     setSpecialBusy(key)
     try {
       const snap = await invoke<DevSnapshot>('dev.rule.set', { key, value })
-      if (snap) patchState({ dev: snap })
+      if (snap) {
+        // 特殊选项重扫可改变同名顶层行是否导出；只同步受影响的行，
+        // 不能用整个快照覆盖用户第一步尚未提交的其他勾选。
+        const previous = new Map((dev?.strategies ?? []).map((row) => [row.name, row.excluded]))
+        setScope((current) => {
+          const next = new Set<string>()
+          for (const row of snap.strategies) {
+            const selected = previous.has(row.name) && previous.get(row.name) === row.excluded
+              ? current.has(row.name) : !row.excluded
+            if (selected) next.add(row.name)
+          }
+          return next
+        })
+        patchState({ dev: snap })
+        setEstimate(null)
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '保存失败', 'error')
     } finally {
@@ -485,9 +520,22 @@ export default function DeveloperView() {
   }
 
   // ---- 导出预设 ----
+  const finishPresetEditor = () => {
+    setPresetConfirm(null)
+    setPresetNaming(false)
+    setPresetDraft('')
+    requestAnimationFrame(() => {
+      const previous = presetReturnRef.current as HTMLButtonElement | HTMLInputElement | null
+      // 删除成功后原按钮会禁用；不要把焦点丢在一个不可聚焦的元素上。
+      const target = previous?.isConnected && !previous.disabled ? previous : presetSelectRef.current
+      target?.focus({ preventScroll: true })
+    })
+  }
+
   const applyPreset = async (name: string) => {
-    if (!name || !connected || pendingRef.current) return
+    if (!name || !connected || isSaving || exporting || loading) return
     if (!beginPending('preset:apply', `正在应用预设「${name}」…`)) return
+    const trigger = document.activeElement
     try {
       const snap = await invoke<DevSnapshot>('dev.preset.apply', { name })
       if (snap) {
@@ -497,51 +545,72 @@ export default function DeveloperView() {
         setEstimate(null)
         setStage('scope')
       }
+      setPresetNotice(`已应用「${name}」；之后的调整不会自动改写预设。`)
       pushToast(`已应用导出预设：${name}`, 'info')
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '套用导出预设失败', 'error')
+      const message = err instanceof Error ? err.message : '应用导出预设失败，请重试'
+      setPresetNotice(message)
+      pushToast(message, 'error')
     } finally {
       endPending()
+      requestAnimationFrame(() => {
+        // 禁用按钮期间浏览器会把焦点放回 body；不抢用户新选中的控件。
+        if (trigger instanceof HTMLButtonElement && trigger.isConnected &&
+            document.activeElement === document.body) {
+          presetSelectRef.current?.focus({ preventScroll: true })
+        }
+      })
     }
   }
 
-  const savePreset = async (rawName: string) => {
+  const savePreset = async (rawName: string, confirmed = false) => {
     const name = rawName.trim()
-    if (!name) {
-      pushToast('请输入导出预设名称', 'error')
+    if (!name || [...name].length > 40 || /[\x00-\x1f]/.test(name)) {
+      setPresetNotice('请输入 1 至 40 个字的名称，不能包含控制字符。')
+      presetInputRef.current?.focus({ preventScroll: true })
       return
     }
-    if (!connected || pendingRef.current) return
+    if (!connected || isSaving || exporting || loading) return
+    if (presets.includes(name) && !confirmed) {
+      if (!presetNaming) {
+        presetReturnRef.current = document.activeElement as HTMLElement | null
+      }
+      setPresetConfirm({ action: 'save', name })
+      return
+    }
     if (!beginPending('preset:save', '正在保存导出预设…')) return
     try {
       // 第一步的勾选还没提交到后端时，把界面上当前勾选一起存进预设。
       const included = stage === 'scope' ? [...scope] : undefined
-      const snap = await invoke<DevSnapshot>('dev.preset.save', { name, included })
+      const snap = await invoke<DevSnapshot>('dev.preset.save', { name, included, overwrite: confirmed })
       if (snap) patchState({ dev: snap })
       setPresetName(name)
-      setPresetNaming(false)
-      setPresetDraft('')
+      finishPresetEditor()
+      setPresetNotice(`已保存「${name}」；包含当前勾选、更新策略和特殊导出选项。`)
       pushToast(`已保存导出预设：${name}`, 'info')
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '保存导出预设失败', 'error')
+      const message = err instanceof Error ? err.message : '保存导出预设失败，请重试'
+      setPresetNotice(message)
+      pushToast(message, 'error')
     } finally {
       endPending()
     }
   }
 
-  const deletePreset = async () => {
-    if (!presetName || !connected || pendingRef.current) return
-    if (!window.confirm(`删除导出预设「${presetName}」？`)) return
+  const deletePreset = async (name: string) => {
+    if (!name || !connected || isSaving || exporting || loading) return
     if (!beginPending('preset:delete', '正在删除导出预设…')) return
     try {
-      const snap = await invoke<DevSnapshot>('dev.preset.delete', { name: presetName })
+      const snap = await invoke<DevSnapshot>('dev.preset.delete', { name })
       if (snap) patchState({ dev: snap })
-      pushToast(`已删除导出预设：${presetName}`, 'info')
+      pushToast(`已删除导出预设：${name}`, 'info')
       setPresetName('')
-      setPresetNaming(false)
-      setPresetDraft('')
+      setPresetNotice(`已删除「${name}」；当前导出设置保持不变。`)
+      finishPresetEditor()
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : '删除导出预设失败', 'error')
+      const message = err instanceof Error ? err.message : '删除导出预设失败，请重试'
+      setPresetNotice(message)
+      pushToast(message, 'error')
     } finally {
       endPending()
     }
@@ -653,6 +722,13 @@ export default function DeveloperView() {
     || (subBusy ? '正在保存子项…' : '')
     || (scopeBusy ? '正在保存导出范围…' : '')
   const isSaving = Boolean(pendingOp || specialBusy || subBusy || scopeBusy)
+  const presetLocked = !connected || isSaving || exporting || loading
+  const presetDraftInvalid = !presetDraft.trim() || [...presetDraft.trim()].length > 40 || /[\x00-\x1f]/.test(presetDraft)
+  const selectionHint = dev?.selectionOrigin === 'remembered'
+    ? '已恢复本实例上次成功导出的选择'
+    : dev?.selectionOrigin === 'initial'
+      ? '首次导入：默认勾选顶层文件夹'
+      : dev?.selectionOrigin === 'preset' ? '当前选择来自已应用的导出预设' : ''
 
   // 更新日志按钮上的摘要：第一行有效内容 + 字数
   const changelogText = (dev?.changelog ?? '').trim()
@@ -737,7 +813,7 @@ export default function DeveloperView() {
           }
           hint={loading ? '' : hasSource ? '点击更换' : '拖入 · 或点击选择'}
           height={96}
-          locked={exporting || loading}
+          locked={exporting || loading || isSaving}
           ariaLabel="开发者端整合包定位"
           dropTarget="pack"
           onPick={() => void openSource()}
@@ -754,7 +830,7 @@ export default function DeveloperView() {
           <button
             className="btn btn-ghost"
             onClick={() => void openDir()}
-            disabled={!connected || exporting || loading}
+            disabled={!connected || exporting || loading || isSaving}
           >
             选择目录…
           </button>
@@ -769,14 +845,14 @@ export default function DeveloperView() {
 
         {!loading && recent.length > 0 && (
           <div className={styles.recentRow}>
-            <span className="t-small">最近打开</span>
+            <span className="t-small">快捷打开</span>
             {recent.slice(0, 4).map((r) => (
               <button
                 key={r.path}
                 className="chip"
                 title={r.path}
                 onClick={() => void openPath(r.path)}
-                disabled={!connected || exporting}
+                disabled={!connected || exporting || loading || isSaving}
               >
                 {r.name}
               </button>
@@ -825,15 +901,26 @@ export default function DeveloperView() {
         )}
 
         {hasSource && (
-          <div className={`${styles.surface} ${styles.panel} ${styles.presetBar}`} data-preset-bar>
+          <div className={`${styles.surface} ${styles.panel} ${styles.presetBar}`} data-preset-bar aria-busy={pendingOp?.key.startsWith('preset:') || undefined}>
+            <div className={styles.presetHeader}>
+              <label className="t-title" htmlFor="export-preset-select">导出预设</label>
+              <span className="t-small">选择后点应用，不会自动切换设置</span>
+            </div>
             <div className={styles.presetRow}>
-              <span className="t-title">导出预设</span>
               <select
+                id="export-preset-select"
+                ref={presetSelectRef}
                 className={`input ${styles.presetSelect}`}
                 aria-label="导出预设"
+                aria-describedby="export-preset-help"
                 value={presetName}
-                onChange={(e) => void applyPreset(e.target.value)}
-                disabled={!connected || isSaving || exporting || loading}
+                onChange={(e) => {
+                  setPresetName(e.target.value)
+                  setPresetConfirm(null)
+                  setPresetNaming(false)
+                  setPresetNotice(e.target.value ? `已选「${e.target.value}」，尚未应用。` : '')
+                }}
+                disabled={presetLocked || Boolean(presetConfirm)}
               >
                 <option value="">{presets.length ? '选择预设…' : '还没有预设'}</option>
                 {presets.map((name) => (
@@ -841,70 +928,121 @@ export default function DeveloperView() {
                 ))}
               </select>
               <button
+                className="btn btn-primary"
+                onClick={() => void applyPreset(presetName)}
+                disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
+              >
+                {pendingOp?.key === 'preset:apply' ? '正在应用…' : '应用预设'}
+              </button>
+            </div>
+            <div className={styles.presetManage} role="group" aria-label="管理导出预设">
+              <button
                 className="btn btn-ghost"
                 onClick={() => void savePreset(presetName)}
-                disabled={!connected || !presetName || isSaving || exporting || loading}
-                title="把当前勾选的文件夹、策略和导出规则保存到所选预设"
+                disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
+                title="用当前勾选、策略和特殊导出选项覆盖所选预设，需要再次确认"
               >
-                保存修改
+                保存到所选预设…
               </button>
               <button
                 className="btn btn-ghost"
-                onClick={() => {
+                onClick={(event) => {
+                  presetReturnRef.current = event.currentTarget
                   setPresetDraft(presetName ? `${presetName} 副本` : '我的导出预设')
                   setPresetNaming(true)
+                  setPresetNotice('')
                 }}
-                disabled={!connected || isSaving || exporting || loading}
+                disabled={presetLocked || Boolean(presetConfirm) || presetNaming}
               >
-                另存为…
+                新建预设…
               </button>
               <button
-                className="btn btn-ghost"
-                onClick={() => void deletePreset()}
-                disabled={!connected || !presetName || isSaving || exporting || loading}
+                className={`btn btn-ghost ${styles.presetDelete}`}
+                onClick={(event) => {
+                  presetReturnRef.current = event.currentTarget
+                  setPresetConfirm({ action: 'delete', name: presetName })
+                }}
+                disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
               >
-                删除
+                删除预设…
               </button>
-              <span className={`${styles.presetHint} t-small`}>
-                含文件夹勾选与策略；改了再点「保存修改」
-              </span>
             </div>
-            {presetNaming && (
-              <div className={styles.presetRow}>
+            <p id="export-preset-help" className={`${styles.presetHint} t-small`} role="status" aria-live="polite">
+              {presetNotice || (presets.length
+                ? `${selectionHint ? `${selectionHint}。` : ''}保存文件夹勾选、策略、特殊选项及子项；不含日志、输出位置和压缩选项。`
+                : '还没有预设。先调整导出内容，再点「新建预设」保存，其他整合包也能使用。')}
+            </p>
+            {presetNaming && !presetConfirm && (
+              <form className={styles.presetEditor} onSubmit={(event) => {
+                event.preventDefault()
+                if (!presetDraftInvalid) void savePreset(presetDraft)
+              }}>
+                <label className="t-small" htmlFor="export-preset-name">新预设名称</label>
+                <div className={styles.presetRow}>
                 <input
+                  id="export-preset-name"
+                  ref={presetInputRef}
                   className={`input ${styles.presetDraft}`}
-                  autoFocus
                   aria-label="导出预设名称"
+                  aria-describedby="export-preset-name-help"
                   placeholder="预设名称"
                   value={presetDraft}
+                  disabled={presetLocked}
                   onChange={(e) => setPresetDraft(e.target.value)}
-                  onFocus={(e) => e.currentTarget.select()}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      void savePreset(presetDraft)
-                    } else if (e.key === 'Escape') {
-                      setPresetNaming(false)
-                      setPresetDraft('')
+                    if (e.key === 'Escape') {
+                      e.stopPropagation()
+                      finishPresetEditor()
                     }
                   }}
                 />
                 <button
+                  type="submit"
                   className="btn btn-primary"
-                  onClick={() => void savePreset(presetDraft)}
-                  disabled={!connected || !presetDraft.trim() || isSaving || exporting || loading}
+                  disabled={presetLocked || presetDraftInvalid}
                 >
-                  保存
+                  {presets.includes(presetDraft.trim()) ? '检查同名预设…' : '创建预设'}
                 </button>
                 <button
+                  type="button"
                   className="btn btn-ghost"
-                  onClick={() => {
-                    setPresetNaming(false)
-                    setPresetDraft('')
-                  }}
+                  onClick={finishPresetEditor}
+                  disabled={isSaving}
                 >
                   取消
                 </button>
+                </div>
+                <span id="export-preset-name-help" className="t-small">
+                  {[...presetDraft.trim()].length > 40 ? '名称最多 40 个字。' : presets.includes(presetDraft.trim())
+                    ? '此名称已存在，继续后需要确认覆盖；也可以换个名称。' : '名称最多 40 个字；新建不会更改其他预设。'}
+                </span>
+              </form>
+            )}
+            {presetConfirm && (
+              <div className={styles.presetEditor} role="group" aria-labelledby="export-preset-confirm" onKeyDown={(event) => {
+                if (event.key === 'Escape' && !isSaving) {
+                  event.stopPropagation()
+                  finishPresetEditor()
+                }
+              }}>
+                <strong id="export-preset-confirm" className="t-small">
+                  {presetConfirm.action === 'save' ? `覆盖预设「${presetConfirm.name}」？` : `删除预设「${presetConfirm.name}」？`}
+                </strong>
+                <span className="t-small">
+                  {presetConfirm.action === 'save'
+                    ? '将用当前导出设置替换原内容，此操作无法撤销。'
+                    : '仅删除已保存的预设，当前导出设置不变；此操作无法撤销。'}
+                </span>
+                <div className={styles.presetRow}>
+                  <button ref={presetCancelRef} className="btn" disabled={isSaving} onClick={finishPresetEditor}>取消</button>
+                  <button className={`btn ${presetConfirm.action === 'delete' ? 'btn-danger' : ''}`} disabled={presetLocked} onClick={() => {
+                    if (presetConfirm.action === 'save') void savePreset(presetConfirm.name, true)
+                    else void deletePreset(presetConfirm.name)
+                  }}>
+                    {pendingOp?.key === 'preset:save' ? '正在保存…' : pendingOp?.key === 'preset:delete' ? '正在删除…'
+                      : presetConfirm.action === 'save' ? '确认覆盖' : '确认删除'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -927,7 +1065,7 @@ export default function DeveloperView() {
                 <button
                   className={`btn btn-ghost ${styles.clearBtn}`}
                   onClick={() => void clearSource()}
-                  disabled={exporting || isSaving}
+                  disabled={!connected || loading || exporting || isSaving}
                 >
                   {pendingOp?.key === 'clear' ? '清空中…' : '清空'}
                 </button>
@@ -974,11 +1112,12 @@ export default function DeveloperView() {
                     </button>
                     <button
                       className={styles.rowName}
+                      disabled={!connected || exporting || loading || isSaving}
                       data-on={selected}
                       aria-label={row.name}
                       aria-expanded={hasSubs ? isSubOpen : undefined}
                       data-layer-toggle={hasSubs ? 'true' : undefined}
-                      onPointerEnter={hasSubs ? (event) => hoverSub(row.name, event.currentTarget) : undefined}
+                      onPointerEnter={hasSubs && !exporting && !loading && !isSaving ? (event) => hoverSub(row.name, event.currentTarget) : undefined}
                       aria-controls={hasSubs ? `scope-children-${row.name}` : undefined}
                       onClick={(event) => {
                         if (hasSubs) {
@@ -1066,7 +1205,7 @@ export default function DeveloperView() {
                   row={activeSubRow}
                   pendingPath={subPending}
                   showStrategies={stage === 'strategy'}
-                  busy={!activeSubSelected || !connected || subBusy || exporting || loading || scopeBusy || Boolean(specialBusy)}
+                  busy={!activeSubSelected || !connected || exporting || loading || isSaving}
                   onToggle={(path, checked) => void setSub(path, checked)}
                   onStrategy={(path, strategy) => void setSub(path, undefined, strategy)}
                   onAll={(checked) => void setSubAll(activeSubRow.name, checked)}
@@ -1098,10 +1237,11 @@ export default function DeveloperView() {
                   className="input"
                   value={outName}
                   onChange={(e) => setOutName(e.target.value)}
+                  disabled={!connected || exporting || loading || isSaving}
                   placeholder="输出文件名"
                   style={{ flex: 1, minWidth: 0, height: 44 }}
                 />
-                <button className="btn" style={{ height: 44 }} onClick={() => void chooseOut()}>
+                <button className="btn" style={{ height: 44 }} disabled={!connected || exporting || loading || isSaving} onClick={() => void chooseOut()}>
                   位置…
                 </button>
               </>
@@ -1111,14 +1251,14 @@ export default function DeveloperView() {
                 className="btn btn-primary btn-lg"
                 style={{ marginLeft: 'auto' }}
                 onClick={() => void applyScope()}
-                disabled={!scope.size || scopeBusy || exporting || loading}
+                disabled={!connected || !scope.size || isSaving || exporting || loading}
               >
                 {scopeBusy ? '正在保存…' : `下一步：设置策略（${scope.size}）`}
               </button>
             )}
             {stage === 'strategy' && (
               <>
-                <button className="btn" style={{ height: 44 }} onClick={() => setStage('scope')}>
+                <button className="btn" style={{ height: 44 }} disabled={exporting || loading || isSaving} onClick={() => setStage('scope')}>
                   上一步
                 </button>
                 <button
@@ -1194,7 +1334,7 @@ export default function DeveloperView() {
                   onPointerEnter={(e) => hoverPeek(item.key, e.currentTarget)}
                   onPointerLeave={leavePeek}
                   onClick={() => void setSpecial(item.key, !item.checked)}
-                  disabled={!connected || exporting || isSaving}
+                  disabled={!connected || exporting || loading || isSaving}
                   data-pending={specialBusy === item.key || undefined}
                   aria-busy={specialBusy === item.key || undefined}
                 >
@@ -1230,7 +1370,7 @@ export default function DeveloperView() {
                   className={styles.opt}
                   data-on={on}
                   onClick={() => void setOption(o.id, !on)}
-                  disabled={!connected || isSaving}
+                  disabled={!connected || exporting || loading || isSaving}
                   data-pending={pendingOp?.key === `option:${o.id}` || undefined}
                   aria-busy={pendingOp?.key === `option:${o.id}` || undefined}
                 >
@@ -1251,7 +1391,7 @@ export default function DeveloperView() {
           type="button"
           className={`${styles.surface} ${styles.changelogButton}`}
           onClick={() => openSheet('changelog-editor')}
-          disabled={!connected || exporting || loading}
+          disabled={!connected || exporting || loading || isSaving}
           aria-label="编写更新日志"
         >
           <span className={styles.changelogText}>

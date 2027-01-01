@@ -7,6 +7,7 @@ dev.py — 开发者流程（导入整合包 ZIP → 选项 → 导出 .eapack�
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import threading
@@ -81,6 +82,7 @@ class DevFlow:
         self.version = ""
         self.options: dict = {}
         self.out_path: str = ""
+        self.selection_origin: str = "initial"
         self.error: str | None = None
         self.progress: dict = {}
         self._temp: Path | None = None
@@ -126,6 +128,7 @@ class DevFlow:
                 "specials": [dict(item, checked=item["key"] in self.rule_keys)
                              for item in self.specials],
                 "presets": export_presets.names(),
+                "selectionOrigin": self.selection_origin,
                 "hasCfKey": bool(self.cf_key),
                 "cfKeySource": cf_key.source(self.cf_key),
                 "source": ({"path": str(self.source_zip),
@@ -162,6 +165,8 @@ class DevFlow:
             raise DevError(exc.message, code=exc.code)
 
         with self._lock:
+            if self.phase == "exporting":
+                raise DevError("上一步还没完成，稍等一下")
             self._open_seq += 1
             seq = self._open_seq
             self.phase = "loading"
@@ -238,9 +243,31 @@ class DevFlow:
                 **{n: default_strategy_for_dir(n).value for n in tops},
                 **{n: default_strategy_for_file(n).value for n in files},
             }
-            self.excluded = set()
+            memory = self._memory_payload_for(str(path))
+            names = list(tops) + list(files)
+            mem_scope = None
+            if isinstance(memory, dict):
+                ms = [str(n) for n in (memory.get("scope") or []) if str(n) in names]
+                mem_scope = set(ms)
+            self.selection_origin = "remembered" if mem_scope is not None else "initial"
+            if mem_scope is None:
+                self.excluded = set()
+            else:
+                self.excluded = set(names) - mem_scope
             self.subs = {}
+            # ZIP 模式不读规则；不能沿用上一个实例的规则/特殊项视图。
+            self.rule_keys = set((rules_mod.default_keys() | {"saves"})
+                                 - export_specials.keys())
+            if isinstance(memory, dict):
+                m_strats = memory.get("strategies")
+                if isinstance(m_strats, dict):
+                    for n in names:
+                        value = str(m_strats.get(n) or "")
+                        if value and value in {x.value for x in strategy_list_for(
+                                n, n in files)}:
+                            self.strategies[n] = value
             self.phase = "idle"
+            self.pending = None
             self.error = None
             self.progress = {}
             self.out_path = ""
@@ -388,8 +415,9 @@ class DevFlow:
                     pass
             return False
 
-        extra = [(f"!{name}" if _is_file(name) else f"!{name}\\")
-                 for name in sorted(self.excluded)]
+        extra = self._special_excludes(self.rule_keys)
+        extra += [(f"!{name}" if _is_file(name) else f"!{name}\\")
+                  for name in sorted(self.excluded)]
         if include_subs:
             for path, item in sorted(self.subs.items()):
                 if not item.get("checked", True):
@@ -500,14 +528,32 @@ class DevFlow:
                                  "label": str(label)}
             self.controller.push_state()
 
-        # 新来源不能继承上个实例的顶层/子项排除，否则扫描清单已漏文件，
-        # 之后即使重置勾选，复用清单导出时也补不回来。存档在首扫前即启用。
-        rule_keys = set(self.rule_keys) | {"saves"}
-        scan = instance_scan.scan_instance(
-            root, rules_mod.expand_rules(rule_keys), progress=_scan_progress)
-        if not scan["totals"]["files"]:
-            raise DevError("导出范围内没有文件（检查导出选项）")
-
+        # 首次：顶层文件夹全选；特殊内容仍沿用安全默认（如 TaCZ 默认枪包
+        # 不打包）。再次导出只恢复此实例最后一次成功导出的选择，不能借用上个实例。
+        root_path = Path(root)
+        available = self._available_entries(root_path)
+        memory = self._memory_payload_for(str(root))
+        default_keys = (rules_mod.default_keys() | {"saves"}) - export_specials.keys()
+        rule_keys = set(default_keys)
+        saved_strategies: dict = {}
+        saved_subs: list = []
+        remembered = memory is not None
+        if memory is not None:
+            scope = {str(n) for n in memory["scope"] if str(n) in available}
+            rule_keys = set(memory["rules"]) & self._all_rule_keys()
+            saved_strategies = memory["strategies"]
+            saved_subs = memory["subs"]
+        else:
+            scope = {n for n in available if (root_path / n).is_dir()}
+            # 根文件保留原默认规则，不把本地服务器地址、账号文件突然全打进去。
+            scope |= {n for n in available if (root_path / n).is_file()
+                      and rules_mod.should_keep(n, rules_mod.expand_rules(default_keys))}
+        excluded = set(available) - scope
+        scope_force = set(scope)
+        files_set = {n for n in available if (root_path / n).is_file()}
+        scan_rules = self._selection_rules(scope, excluded, files_set, rule_keys)
+        scan = instance_scan.scan_instance(root, scan_rules, progress=_scan_progress)
+        # 空的记忆选择也要能打开，让用户重新勾选；不能静默恢复全选。
         tops = [r["name"] for r in scan["rows"]
                 if not r["isFile"] and r["files"]]
         files = [r["name"] for r in scan["rows"]
@@ -524,6 +570,7 @@ class DevFlow:
             if seq is None:
                 self._open_seq += 1                      # 直接导入也算新来源
             self.mode = "instance"
+            self.selection_origin = "remembered" if remembered else "initial"
             self.scan = scan
             self.specials = specials
             self.source_zip = None
@@ -535,13 +582,51 @@ class DevFlow:
                 **{n: default_strategy_for_dir(n).value for n in tops},
                 **{n: default_strategy_for_file(n).value for n in files},
             }
-            self.rule_keys = rule_keys
-            self.excluded = set()
+            self.rule_keys = set(rule_keys)
+            self.excluded = set(excluded)
             self.auto_excluded = set()
-            self.scope_force = set()
+            self.scope_force = set(scope_force)
             self.subs = {}
             self._sync_scope()
+            self.excluded = set(excluded)
+            self.auto_excluded.clear()
+            # 记忆里的每个顶层策略 / 动态子项（仅当前整合包存在的才生效）
+            names_current = list(self.tops) + list(self.root_files)
+            if saved_strategies:
+                for n in names_current:
+                    value = saved_strategies.get(n) or ""
+                    if value:
+                        allowed = {x.value for x in strategy_list_for(
+                            n, n in self.root_files)}
+                        if value in allowed:
+                            self.strategies[n] = value
+            if saved_subs:
+                by_path = {str(x.get("path") or ""): x
+                           for x in saved_subs if isinstance(x, dict)}
+                # 父目录这次被排除时，扫描不会带出子项；先按记忆补齐占位，
+                # 以后重新勾上父目录时 _sync_subs 只更新大小、不再重置勾选/策略。
+                for spath, saved in by_path.items():
+                    folder, _, name = spath.partition("/")
+                    if (not name or "/" in name
+                            or folder not in rules_mod.SUB_SCOPE_TITLES
+                            or name in rules_mod.SUB_OPTION_BLACKLIST):
+                        continue
+                    if not (Path(root) / spath).exists():
+                        continue              # 已删除的子项不做 0 文件幽灵占位
+                    item = self.subs.get(spath)
+                    if item is None:
+                        item = self.subs[spath] = {
+                            "folder": folder, "name": name,
+                            "kind": ("file" if rules_mod.is_sub_archive(name)
+                                     else "dir"),
+                            "files": 0, "bytes": 0,
+                        }
+                    item["checked"] = bool(saved.get("checked", True))
+                    value = str(saved.get("strategy") or "")
+                    item["strategy"] = (value if value in {x.value for x in STRATEGY_LIST}
+                                        else "")
             self.phase = "idle"
+            self.pending = None
             self.error = None
             self.progress = {}
             self.out_path = ""
@@ -597,6 +682,8 @@ class DevFlow:
                         self.excluded.add(top)
                         self.auto_excluded.add(top)
         self._rescan()
+        with self._lock:
+            self.selection_origin = "custom"
         self.controller.push_state()
         return self.snapshot()
 
@@ -613,6 +700,96 @@ class DevFlow:
                 seen.add(name)
                 out.append(name)
         return out
+
+    @staticmethod
+    def _all_rule_keys() -> set[str]:
+        """全部可选导出规则键（含默认可选/子项/特殊选项），首启全选时用。"""
+        keys: set[str] = set(rules_mod.default_keys())
+        for group in rules_mod.DEFAULT_OPTIONS:
+            keys.add(group.key)
+            for child in group.children:
+                keys.add(child.key)
+        keys |= set(export_specials.keys())
+        keys.add("saves")
+        return keys
+
+    @staticmethod
+    def _available_entries(root: Path) -> list[str]:
+        """整合包根下所有可见顶层条目（与 _sync_scope 同一套过滤）。"""
+        dirs: list[str] = []
+        files: list[str] = []
+        try:
+            for e in root.iterdir():
+                name = e.name
+                if e.is_dir():
+                    if name in instance_scan.ROOT_SKIP or name in instance_scan.ANY_SKIP:
+                        continue
+                    dirs.append(name)
+                elif e.is_file():
+                    if name in NEVER_PACK_FILES or is_instance_version_file(root, name):
+                        continue
+                    files.append(name)
+        except OSError:
+            pass
+        return sorted(set(dirs)) + sorted(set(files))
+
+    @staticmethod
+    def _folder_special_map() -> dict[str, set[str]]:
+        """以顶层条目表达全部内容的特殊项：key -> 它的全部顶层根。"""
+        out: dict[str, set[str]] = {}
+        for special in export_specials.SPECIALS:
+            if special.patterns:
+                continue
+            # 顶层目录或根散文件本身就是该项全部内容时，顶层勾选与
+            # 特殊开关必须一致；嵌套路径（tacz/tacz_default_gun/、config/jei/）
+            # 仍由自己的特殊开关控制。
+            top = [r for r in special.roots if "/" not in r]
+            if top and len(top) == len(special.roots):
+                out[special.key] = set(top)
+        return out
+
+    def _sync_changed_special_keys(self, scope) -> set[str]:
+        """只同步显式更改的顶层勾选；首次全选不打开特殊内容。"""
+        before = set(self._known_export_names()) - self.excluded
+        chosen = set(scope)
+        out = set(self.rule_keys)
+        for key, roots in self._folder_special_map().items():
+            if (chosen - before) & roots:
+                out.add(key)
+            elif before & roots and not chosen & roots:
+                out.discard(key)
+        return out
+
+    @staticmethod
+    def _special_excludes(rule_keys) -> list[str]:
+        # 全选顶层目录不能越过用户关闭的特殊项（例如截图、默认枪包）。
+        out: list[str] = []
+        specials = export_specials.keys()
+        for group in rules_mod.DEFAULT_OPTIONS:
+            for option in (group, *group.children):
+                if option.key in specials and option.key not in rule_keys:
+                    out.extend("!" + r for r in option.rules if not r.startswith("!"))
+        return out
+
+    @staticmethod
+    def _selection_rules(scope, excluded, files, rule_keys) -> list[str]:
+        forced = [n if n in files else n + "/" for n in sorted(scope)]
+        extra = tuple(DevFlow._special_excludes(rule_keys)) + tuple(
+            "!" + n + ("" if n in files else "/") for n in sorted(excluded))
+        return (rules_mod.standardize_lines(forced)
+                + rules_mod.expand_rules(set(rule_keys), extra))
+
+    def _memory_payload_for(self, key: str) -> dict | None:
+        data = export_presets.get_memory(key)
+        if not isinstance(data, dict) or not isinstance(data.get("scope"), list):
+            return None
+        if not isinstance(data.get("rules"), list):
+            return None
+        if not isinstance(data.get("strategies"), dict):
+            return None
+        if not isinstance(data.get("subs"), list):
+            return None
+        return data
 
     def _preset_payload(self) -> dict:
         names = self._known_export_names()
@@ -632,7 +809,8 @@ class DevFlow:
         }
 
     def save_preset(self, name: str,
-                    included: list[str] | None = None) -> dict:
+                    included: list[str] | None = None,
+                    overwrite: bool = False) -> dict:
         """把当前「勾选哪些文件夹 + 每个文件夹的策略 + 导出规则」存成预设。
 
         `included` 给了时用它作为文件夹勾选（界面第一步的勾选还没点
@@ -644,6 +822,8 @@ class DevFlow:
             raise DevError("请先选择要导出的整合包，再保存导出预设")
         payload = self._preset_payload()
         if included is not None:
+            if not isinstance(included, list):
+                raise DevError("导出范围必须是条目列表")
             known = set(self._known_export_names())
             chosen: list[str] = []
             for raw in included:
@@ -651,10 +831,12 @@ class DevFlow:
                 if name_part in known and name_part not in chosen:
                     chosen.append(name_part)
             payload["scope"] = chosen
+            if self.mode == "instance":
+                payload["rules"] = sorted(self._sync_changed_special_keys(chosen))
         if not payload["scope"]:
             raise DevError("当前没有勾选任何导出文件夹，无法保存导出预设")
         try:
-            saved = export_presets.save(name, payload)
+            saved = export_presets.save(name, payload, overwrite=bool(overwrite))
         except ValueError as exc:
             raise DevError(str(exc)) from exc
         self.bus.log(f"已保存导出预设：{saved}（{len(payload['scope'])} 项）",
@@ -715,6 +897,8 @@ class DevFlow:
                         item["strategy"] = strategy
                     else:
                         item["strategy"] = ""
+        with self._lock:
+            self.selection_origin = "preset"
         self.bus.log(f"已应用导出预设：{str(name).strip()}", "INFO")
         self.controller.push_state()
         return self.snapshot()
@@ -815,6 +999,8 @@ class DevFlow:
                         self.rule_keys.add(name)
         if self.mode == "instance" and set(self.excluded) != before:
             self._rescan()
+        with self._lock:
+            self.selection_origin = "custom"
         self.controller.push_state()
         return self.snapshot()
 
@@ -830,6 +1016,8 @@ class DevFlow:
         if not keep:
             raise DevError("至少选择一个要导出的条目")
         with self._lock:
+            if self.mode == "instance":
+                self.rule_keys = self._sync_changed_special_keys(keep)
             self.excluded = known - keep
             self.scope_force = set(keep)
             self.auto_excluded.difference_update(keep)
@@ -837,6 +1025,8 @@ class DevFlow:
                 if name in rules_mod.SUB_SCOPE_TITLES:
                     self.rule_keys.add(name)
         self._rescan()
+        with self._lock:
+            self.selection_origin = "custom"
         self.controller.push_state()
         return self.snapshot()
 
@@ -877,6 +1067,8 @@ class DevFlow:
         for item in self.subs.values():
             if item.get("folder") == folder:
                 item["checked"] = bool(checked)
+        with self._lock:
+            self.selection_origin = "custom"
         self.controller.push_state()
         return self.snapshot()
 
@@ -908,6 +1100,8 @@ class DevFlow:
             if value and value not in {x.value for x in STRATEGY_LIST}:
                 raise DevError(f"不支持的策略：{value}")
             item["strategy"] = value
+        with self._lock:
+            self.selection_origin = "custom"
         self.controller.push_state()
         return self.snapshot()
 
@@ -944,49 +1138,69 @@ class DevFlow:
         """取消正在进行的导出（下一个文件边界生效）。"""
         with self._lock:
             running = self.phase == "exporting"
-            ev = self._cancel
-        if running and ev is not None:
-            ev.set()
+            if running and self._cancel is not None:
+                self._cancel.set()
+        if running:
             self.bus.log("正在取消导出…", "WARN")
         return self.snapshot()
 
+    def _finish_export(self, staged: Path | None, out: Path, source: str,
+                       selection: dict, total: int) -> None:
+        # 与 abort 同一把锁：发布前可以取消，发布后只报告成功。
+        with self._lock:
+            cancelled = self._cancel is not None and self._cancel.is_set()
+            if cancelled:
+                self.phase = "idle"
+                self.progress = {}
+                self.error = None
+            else:
+                if staged is None:
+                    raise DevError("导出失败（详见日志）")
+                size = staged.stat().st_size
+                os.replace(staged, out)
+                self._remember_success(source, selection)
+                self.phase = "done"
+                self.progress = {"done": total, "total": total, "label": "完成"}
+                self.out_path = str(out)
+        if cancelled:
+            self.bus.log("已取消导出", "WARN")
+        else:
+            self.bus.log(f"更新包已生成：{out.name}（{size:,} B）", "SUCCESS")
+
+    def _remember_success(self, source: str, payload: dict) -> None:
+        try:
+            export_presets.save_memory(source, payload)
+        except Exception as exc:                           # noqa: BLE001
+            self.bus.log(f"更新包已生成，但选择记忆保存失败：{exc}", "WARNING")
+
     def _worker_instance(self, out: Path) -> None:
         try:
+            selection = self._preset_payload()
             scan = self.scan or {}
             root = scan.get("root", "")
             if not root:
                 raise DevError("没有可导出的实例")
             strategies = self._recommended_strategies()
-            res = inst_export.export_from_instance(
-                root, out,
-                rules=self._current_rules(),
-                strategies=strategies,
-                whitelist=db.get_whitelist(),
-                changelog_md=self.changelog,
-                pack_name=Path(root).name,
-                pack_version=self.version or "1.0.0",
-                opts=dict(self.options),
-                excluded_tops=sorted(self.excluded),
-                cf_key=cf_key.resolve(self.cf_key),
-                cancel=self._cancel,
-                progress=self._progress,
-                scan=self.scan,
-                log=lambda level, msg: self.bus.log(msg, level.upper()))
-            if res is None:
-                if self._cancel is not None and self._cancel.is_set():
-                    with self._lock:
-                        self.phase = "idle"
-                        self.progress = {}
-                    self.bus.log("已取消导出", "WARN")
-                    return
-                raise DevError("导出失败（详见日志）")
-            size = out.stat().st_size if out.exists() else 0
-            total = scan.get("totals", {}).get("files", 0)
-            with self._lock:
-                self.phase = "done"
-                self.progress = {"done": total, "total": total, "label": "完成"}
-                self.out_path = str(out)
-            self.bus.log(f"更新包已生成：{out.name}（{size:,} B）", "SUCCESS")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".pe-export-", dir=out.parent) as temp:
+                staged = Path(temp) / out.name
+                res = inst_export.export_from_instance(
+                    root, staged,
+                    rules=self._current_rules(),
+                    strategies=strategies,
+                    whitelist=db.get_whitelist(),
+                    changelog_md=self.changelog,
+                    pack_name=Path(root).name,
+                    pack_version=self.version or "1.0.0",
+                    opts=dict(self.options),
+                    excluded_tops=sorted(self.excluded),
+                    cf_key=cf_key.resolve(self.cf_key),
+                    cancel=self._cancel,
+                    progress=self._progress,
+                    scan=self.scan,
+                    log=lambda level, msg: self.bus.log(msg, level.upper()))
+                total = scan.get("totals", {}).get("files", 0)
+                self._finish_export(res, out, str(root), selection, total)
         except Exception as exc:                           # noqa: BLE001
             msg = str(exc)
             notes = getattr(exc, "__notes__", None)
@@ -1002,40 +1216,31 @@ class DevFlow:
     def _worker(self, out: Path) -> None:
         try:
             assert self.source_zip is not None and self.pack is not None
+            selection = self._preset_payload()
+            source_key = str(self.source_zip)
             self._cleanup_temp()
             self._temp = Path(tempfile.mkdtemp(prefix="pe-dev-"))
             with zipfile.ZipFile(self.source_zip) as zf:
                 zf.extractall(self._temp)
 
-            res = eapack_mod.export_eapack(
-                source_dir=self._temp,
-                source_zip=self.source_zip,
-                out_path=out,
-                pack=self.pack,
-                merged_files=self.merged,
-                strategies={k: v for k, v in self.strategies.items()
-                            if k not in self.excluded},
-                changelog_md=self.changelog,
-                version=self.version,
-                excluded_folders=sorted(self.excluded),
-                opts=dict(self.options),
-                log=lambda level, msg: self.bus.log(msg, level.upper()),
-                progress=self._progress)
-            if res is None:
-                if self._cancel is not None and self._cancel.is_set():
-                    with self._lock:
-                        self.phase = "idle"
-                        self.progress = {}
-                    self.bus.log("已取消导出", "WARN")
-                    return
-                raise DevError("导出失败（详见日志）")
-            size = out.stat().st_size if out.exists() else 0
-            with self._lock:
-                self.phase = "done"
-                self.progress = {"done": len(self.merged),
-                                 "total": len(self.merged), "label": "完成"}
-                self.out_path = str(out)
-            self.bus.log(f"更新包已生成：{out.name}（{size:,} B）", "SUCCESS")
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".pe-export-", dir=out.parent) as temp:
+                staged = Path(temp) / out.name
+                res = eapack_mod.export_eapack(
+                    source_dir=self._temp,
+                    source_zip=self.source_zip,
+                    out_path=staged,
+                    pack=self.pack,
+                    merged_files=self.merged,
+                    strategies={k: v for k, v in self.strategies.items()
+                                if k not in self.excluded},
+                    changelog_md=self.changelog,
+                    version=self.version,
+                    excluded_folders=sorted(self.excluded),
+                    opts=dict(self.options),
+                    log=lambda level, msg: self.bus.log(msg, level.upper()),
+                    progress=self._progress, cancel=self._cancel)
+                self._finish_export(res, out, source_key, selection, len(self.merged))
         except Exception as exc:                           # noqa: BLE001
             msg = str(exc)
             notes = getattr(exc, "__notes__", None)
