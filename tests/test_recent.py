@@ -19,7 +19,8 @@ from recent_isolation import isolate_recent
 
 class RecentCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="pe-recent-"))
+        # recent 返回真实路径；Windows TEMP 可能使用 8.3 短路径。
+        self.tmp = Path(tempfile.mkdtemp(prefix="pe-recent-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self._restore_user = stubs.isolate_user_dirs(self.tmp)
         self.addCleanup(self._restore_user)
