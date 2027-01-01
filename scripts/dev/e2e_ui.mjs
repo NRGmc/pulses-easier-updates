@@ -146,7 +146,8 @@ async function clickRowName(name) {
 
 /** 点某一行里的策略胶囊（文案完全匹配，避免点到别行/别处） */
 async function clickRowChip(name, chip) {
-  const ok = await page.evaluate(([n, c]) => {
+  // 后端完成事件可能先于 React 挂回策略行；等待按钮真正可用再点击。
+  const ok = await waitFor(() => page.evaluate(([n, c]) => {
     const rows = Array.from(document.querySelectorAll('button'))
       .filter((b) => (b.innerText || '').replace(/\s+/g, '').trim() === n)
     for (const nameBtn of rows) {
@@ -154,10 +155,13 @@ async function clickRowChip(name, chip) {
       if (!row) continue
       const target = Array.from(row.querySelectorAll('button'))
         .find((b) => (b.innerText || '').trim() === c)
-      if (target) { target.click(); return true }
+      if (target && !target.disabled && target.getClientRects().length) {
+        target.click()
+        return true
+      }
     }
     return false
-  }, [name, chip])
+  }, [name, chip]), 15000)
   if (!ok) throw new Error(`点不到胶囊：${name} / ${chip}`)
   await sleep(150)
 }
