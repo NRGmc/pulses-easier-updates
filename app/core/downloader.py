@@ -1607,13 +1607,10 @@ def _try_single_url(url: str, target: Path, part: Path,
                         single_mode, expected_bytes=expected,
                         fast_stall=fast_stall, hasher=hasher)
             except _AbortError as e:
-                n = start_at + written
                 if progress is not None:
+                    # 失败时保留可见高水位，不把这次未提交的字节带进下次请求。
                     progress.report(force=True)
-                if written > 0 and _flag(opts, "part_meta_enabled", True):
-                    _save_ranges(part, [(0, n - 1)], total_size)
-                    if progress is not None:
-                        progress.take(0)
+                    progress.drop(0)
                 return _PartResult(
                     False, str(e),
                     aborted=getattr(e, "aborted", False),
@@ -1999,6 +1996,9 @@ def _download_multi_part(url: str, target: Path, task: DownloadTask,
             _drop_ranges(part_file)
             try:
                 part_file.replace(target)
+                if progress is not None:
+                    progress.set_done(total)
+                    progress.report(force=True)
                 return _PartResult(True, bytes_written=total)
             except OSError as e:
                 return _PartResult(False, f"{url} → 移动失败：{e}")
@@ -2011,7 +2011,8 @@ def _download_multi_part(url: str, target: Path, task: DownloadTask,
         return _PartResult(False, f"预分配失败：{e}")
 
     if progress is not None:
-        progress.set_done(sum(e - s + 1 for s, e in done_ranges))
+        # 只计不会重下的整片。未对齐的前缀会随所在分片重新读取。
+        progress.set_done(total - sum(end - start + 1 for start, end in pending))
 
     failures: list[_PartResult] = []
     result_lock = threading.Lock()
@@ -2234,6 +2235,10 @@ def _attempt_file_inner(task: DownloadTask, target_dir: Path,
             if res.ok:
                 v_ok, v_err = _verify(target, task)
                 if v_ok:
+                    if not res.bytes_written and task.file_size:
+                        # 完整 .part 直接改名时没有流式回调；在验证通过后补末值。
+                        progress.set_done(task.file_size)
+                        progress.report(force=True)
                     mirrors.note_success(url)
                     return _AttemptOutcome(True)
                 last_err = f"{url} → {v_err}"

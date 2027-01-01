@@ -95,6 +95,7 @@ class MRPack:
 
     # overrides/ 中实际存在的相对路径集合（不含 overrides 前缀）
     overrides_files: list[str] = field(default_factory=list)
+    override_sizes: dict[str, int] = field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------
@@ -140,6 +141,7 @@ def parse_mrpack(zip_path: Path) -> tuple[MRPack | None, str]:
                     rel = n[len(prefix):]
                     if rel and is_safe_rel_path(rel):
                         pack.overrides_files.append(rel)
+                        pack.override_sizes[rel] = reader.info(n)["size"]
 
             return pack, ""
     except zipfile.BadZipFile:

@@ -29,7 +29,7 @@ try {
         phase: 'idle', pending: null, mode: 'instance', sourceKey: 'fixture-1',
         instance: { root: '/demo', name: 'Demo', minecraft: '1.20.1', loader: 'fabric', loaderVersion: '0.15.0', totals: { files: 18, bytes: 18432, candidates: 0 }, rows: [] },
         ruleOptions: [], specials: [{ key: 'special', title: '测试特殊内容', desc: '测试选项说明', files: 1, bytes: 1024, sample: ['sample'], checked: false }],
-        presets: ['已有预设', '另一个预设'], hasCfKey: false, cfKeySource: 'off', source: null,
+        presets: ['已有预设', '另一个预设', '测试预设'.repeat(10)], hasCfKey: false, cfKeySource: 'off', source: null,
         name: 'Demo', version: '1', files: 18,
         strategies: [row('mods'), { ...row('saves'), subs: Array.from({ length: 8 }, (_, i) => ({ path: `saves/World${i}`, name: `World${i}`, kind: 'dir', files: 2, bytes: 2048, checked: true, strategy: '', inherited: '替换重名', strategies: ['完全匹配', '替换重名'] })) }, row('logs', true)],
         changelog: '', options: {}, outPath: '', error: null, progress: {},
@@ -68,6 +68,11 @@ try {
         if (method === 'dev.estimate') return { ok: true, data: { files: 18, bytes: 18432, pack_low: 2048, pack_high: 8192 } }
         return { ok: true, data: {} }
       } } }
+      window.outputPicks = []
+      window.pywebview.api.pick_path = async (kind, suggestion) => {
+        window.outputPicks.push({ kind, suggestion })
+        return { ok: true, data: { path: window.outputPicks.length === 1 ? '/demo/old.eapack' : '' } }
+      }
     })
     const page = await context.newPage()
     page.on('pageerror', (error) => errors.push(String(error)))
@@ -76,6 +81,15 @@ try {
     await bar.waitFor()
     const calls = (method) => page.evaluate((method) => window.testCalls.filter((call) => call.method === method), method)
     const select = page.getByRole('combobox', { name: '导出预设' })
+    await select.selectOption('测试预设'.repeat(10))
+    await bar.getByRole('button', { name: '保存到所选预设…' }).click()
+    const confirmButtons = bar.locator('[data-preset-editor] button')
+    assert.equal(await confirmButtons.count(), 2)
+    assert.ok(await confirmButtons.evaluateAll((nodes) => nodes.every((node) => {
+      const r = node.getBoundingClientRect()
+      return node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    })), '40 字预设的两个确认按钮初显时均可点击，不依赖 Playwright 自动滚动')
+    await page.keyboard.press('Escape')
     await select.selectOption('已有预设')
     assert.equal((await calls('dev.preset.apply')).length, 0, 'selection alone never applies')
     const apply = page.getByRole('button', { name: '应用预设', exact: true })
@@ -185,10 +199,17 @@ try {
     await page.waitForTimeout(160)
     await page.screenshot({ path: resolve(artifacts, `presets-944-${reducedMotion}.png`) })
     await select.selectOption('已有预设')
+    await page.getByRole('button', { name: /下一步：设置策略/ }).click()
+    await page.getByRole('button', { name: '位置…', exact: true }).click()
+    assert.equal(await page.getByPlaceholder('输出文件名').inputValue(), 'old.eapack')
     await page.evaluate(() => window.testReplaceSource())
     await page.waitForTimeout(100)
     assert.equal(await select.inputValue(), '', 'new sourceKey clears preset identity even at same path')
     assert.equal(await page.getByRole('checkbox', { name: '导出 saves', exact: true }).getAttribute('aria-checked'), 'false', 'new sourceKey replaces prior local scope')
+    await page.getByRole('button', { name: /下一步：设置策略/ }).click()
+    await page.getByRole('button', { name: '开始制作更新包', exact: true }).click()
+    assert.equal(await page.evaluate(() => window.outputPicks.length), 2, 'a new source requires a fresh destination')
+    assert.equal((await calls('dev.export')).length, 0, 'cancelling the new picker never overwrites the previous package')
     assert.deepEqual(errors, [], 'no browser or React errors')
     await context.close()
   }

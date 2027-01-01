@@ -138,7 +138,7 @@ class ResumePendingCase(unittest.TestCase):
         before = (self.pack / "mods" / "a.jar").read_text()
         res = self.api.invoke("pack.scan")
         self.assertTrue(res["ok"], res)
-        ok = wait(lambda: not flow.busy(), 60)
+        self.assertTrue(wait(lambda: not flow.busy(), 60), "重新比对超时")
         flow._thread.join(120)
         after = (self.pack / "mods" / "a.jar").read_text()
         print("  [2] 只调用 pack.scan 之后：phase=%r error=%r 文件 %r -> %r"

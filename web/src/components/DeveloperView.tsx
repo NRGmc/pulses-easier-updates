@@ -333,6 +333,7 @@ export default function DeveloperView() {
     try {
       const snap = await invoke<DevSnapshot>('dev.sub.set', { path, checked, strategy })
       if (snap) patchState({ dev: snap })
+      if (checked !== undefined) setEstimate(null)
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '保存失败', 'error')
     } finally {
@@ -348,6 +349,7 @@ export default function DeveloperView() {
     try {
       const snap = await invoke<DevSnapshot>('dev.sub.all', { folder, checked })
       if (snap) patchState({ dev: snap })
+      setEstimate(null)
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '保存失败，请重试', 'error')
     } finally {
@@ -367,7 +369,6 @@ export default function DeveloperView() {
 
   useEffect(() => {
     const rows = dev?.strategies ?? []
-    if (!rows.length) return
     setScope(new Set(rows.filter((r) => !r.excluded).map((r) => r.name)))
     clearSubTimers()
     setSubMenu(null)
@@ -387,20 +388,23 @@ export default function DeveloperView() {
   }, [dev?.instance?.root, dev?.source?.path, dev?.sourceKey])
 
   useLayoutEffect(() => {
-    if (presetConfirm) presetCancelRef.current?.focus({ preventScroll: true })
-    else if (presetNaming) {
-      presetInputRef.current?.focus({ preventScroll: true })
-      presetInputRef.current?.select()
-    }
+    const control = presetConfirm ? presetCancelRef.current : presetNaming ? presetInputRef.current : null
+    if (!control) return
+    control.focus({ preventScroll: true })
+    if (control instanceof HTMLInputElement) control.select()
+    // 944×668 下长名称会将确认行推到滚动容器以外，需把整个编辑区滚入视野。
+    control.closest('[data-preset-editor]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [presetNaming, presetConfirm])
 
   useEffect(() => {
+    // 来源切换时不能把新包静默写到上一次选择的文件。
+    setOutPath('')
     const base = instance?.name ?? dev?.source?.name
     if (!base) return
     const ver = (dev?.version || '').replace(/[^0-9A-Za-z._-]/g, '')
     const stem = base.replace(/\.(zip|mrpack)$/i, '')
     setOutName(`${stem}${ver ? `_${ver}` : ''}_update.eapack`)
-  }, [instance?.name, instance?.root, dev?.source?.name, dev?.version])
+  }, [instance?.name, instance?.root, dev?.source?.name, dev?.version, dev?.sourceKey])
 
   // STEP 1 只有一个动作：把路径交给后端判断（实例目录 / 导出包都行）。
   // 后端只做"认出是什么"就返回，扫描在后台；所以点完不会被卡住。
@@ -489,7 +493,15 @@ export default function DeveloperView() {
   const toggleExcluded = async (row: DevStrategy) => {
     if (!connected || isSaving || !beginPending(`exclude:${row.name}`, '正在更新导出范围…')) return
     try {
-      await invoke('dev.strategy.set', { name: row.name, excluded: !row.excluded })
+      const snap = await invoke<DevSnapshot>('dev.strategy.set', { name: row.name, excluded: !row.excluded })
+      patchState({ dev: snap })
+      setScope(new Set(snap.strategies.filter((r) => !r.excluded).map((r) => r.name)))
+      setEstimate(null)
+      if (snap.strategies.every((r) => r.excluded)) {
+        setStage('scope')
+      } else if (snap.mode === 'zip') {
+        setEstimate(await invoke<NonNullable<typeof estimate>>('dev.estimate'))
+      }
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '更新导出范围失败，请重试', 'error')
     } finally {
@@ -973,7 +985,7 @@ export default function DeveloperView() {
                 : '还没有预设。先调整导出内容，再点「新建预设」保存，其他整合包也能使用。')}
             </p>
             {presetNaming && !presetConfirm && (
-              <form className={styles.presetEditor} onSubmit={(event) => {
+              <form className={styles.presetEditor} data-preset-editor onSubmit={(event) => {
                 event.preventDefault()
                 if (!presetDraftInvalid) void savePreset(presetDraft)
               }}>
@@ -1019,7 +1031,7 @@ export default function DeveloperView() {
               </form>
             )}
             {presetConfirm && (
-              <div className={styles.presetEditor} role="group" aria-labelledby="export-preset-confirm" onKeyDown={(event) => {
+              <div className={styles.presetEditor} data-preset-editor role="group" aria-labelledby="export-preset-confirm" onKeyDown={(event) => {
                 if (event.key === 'Escape' && !isSaving) {
                   event.stopPropagation()
                   finishPresetEditor()
@@ -1058,7 +1070,7 @@ export default function DeveloperView() {
             <span className={styles.tableTools}>
               <span className="t-small">
                 {stage === 'scope'
-                  ? '勾选要进包的目录/文件；下一步再设策略，不会每点一下重扫'
+                  ? specials.length ? '勾选导出范围；特殊内容还需在右侧开启' : '勾选导出范围，下一步设置策略'
                   : '只显示已勾选条目；预计大小已算好，直接开始制作'}
               </span>
               {hasSource && stage === 'scope' && (
@@ -1236,7 +1248,7 @@ export default function DeveloperView() {
                 <input
                   className="input"
                   value={outName}
-                  onChange={(e) => setOutName(e.target.value)}
+                  onChange={(e) => { setOutName(e.target.value); setOutPath('') }}
                   disabled={!connected || exporting || loading || isSaving}
                   placeholder="输出文件名"
                   style={{ flex: 1, minWidth: 0, height: 44 }}

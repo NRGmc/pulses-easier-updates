@@ -143,9 +143,15 @@ def is_sub_archive(name: str) -> bool:
     return str(name).lower().endswith(SUB_ARCHIVE_SUFFIXES)
 
 
+def literal_path(path: str) -> str:
+    """磁盘上的名字不是 Like 表达式；保留真正的规则中的通配符。"""
+    # [!] 是 Like 的取反标记，感叹号需要显式的字面量处理。
+    return "".join(f"[{c}]" if c in "[*?#=!" else c for c in str(path))
+
+
 def sub_rule(rel_path: str, is_file: bool) -> str:
     """子项排除规则：目录带尾斜杠（`!saves\\World\\` → `saves\\World\\*`），文件写裸名。"""
-    text = str(rel_path).replace("/", "\\")
+    text = literal_path(rel_path).replace("/", "\\")
     return f"!{text}" if is_file else f"!{text}\\"
 
 
@@ -178,7 +184,7 @@ def like_to_regex(pattern: str) -> re.Pattern[str]:
                 out.append(re.escape(ch))
             else:
                 body = pattern[i + 1:j]
-                negate = body.startswith("!")
+                negate = len(body) > 1 and body.startswith("!")
                 if negate:
                     body = body[1:]
                 out.append("[" + ("^" if negate else "") +

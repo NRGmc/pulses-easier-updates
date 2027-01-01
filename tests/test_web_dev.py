@@ -76,6 +76,51 @@ class DevExportCase(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error"]["code"], "NOT_FOUND")
 
+    def test_zip_estimate_manifest_and_index_follow_scope(self):
+        # 嵌套启动器包：同路径覆盖文件应只计一次，用覆盖文件的实际大小。
+        archive = self.tmp / "Nested.mrpack"
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr("Nested/modrinth.index.json", json.dumps({
+                "name": "Nested", "versionId": "release-x", "files": [
+                    {"path": "config/c.toml", "fileSize": 991},
+                    {"path": "config/extra.toml", "fileSize": 19},
+                    {"path": "omit.txt", "fileSize": 32}]}))
+            zf.writestr("Nested/overrides/config/c.toml", b"abc")
+            zf.writestr("Nested/overrides/mods/a.jar", b"omitted")
+        flow = self.ctl.dev
+        flow.import_zip(str(archive))
+        flow.set_scope(["config"])
+        self.assertEqual(flow.estimate()["files"], 2)
+        self.assertEqual(flow.estimate()["bytes"], 22)
+        out = self.tmp / "filtered.eapack"
+        flow._worker(out)
+        self.assertEqual(flow.phase, "done", flow.error)
+        self.assertEqual(eapack_mod.read_manifest(out)["total_files"], 2)
+        self.assertEqual(flow.progress["total"], 2)
+        from app.core.mrpack import parse_mrpack, merge_files
+        pack, err = parse_mrpack(out)
+        self.assertIsNotNone(pack, err)
+        self.assertEqual({r["path"] for r in merge_files(pack)},
+                         {"config/c.toml", "config/extra.toml"})
+        flow.import_zip(str(archive))
+        self.assertEqual(flow.estimate()["bytes"], 22)
+
+    def test_instance_version_follows_current_source(self):
+        flow = self.ctl.dev
+        self.assertEqual(flow.import_zip(str(self.zip_path))["version"], "5.0.0")
+        for name, mc in (("A", "1.20.1"), ("B", "1.21.4"), ("C", "")):
+            root = self.tmp / "versions" / name
+            _write(root / "mods" / "readme.txt", "readme")
+            _write(root / "config" / "c.toml", "abc")
+            if mc:
+                _write(root / (name + ".json"), json.dumps({"id": mc}))
+            expected = f"{mc}-1.0.0" if mc else "1.0.0"
+            self.assertEqual(flow.import_instance(str(root))["version"], expected)
+            out = self.tmp / f"{name}.eapack"
+            flow._worker_instance(out)
+            self.assertEqual(flow.phase, "done", flow.error)
+            self.assertEqual(eapack_mod.read_manifest(out)["pack_version"], expected)
+
     def test_reveal_calls_file_manager_for_real_output(self):
         out = self.tmp / "out" / "Demo.eapack"
         out.parent.mkdir(parents=True)

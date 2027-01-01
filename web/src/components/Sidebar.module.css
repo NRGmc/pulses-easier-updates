@@ -5,6 +5,7 @@
   flex-direction: column;
   gap: 10px;
   padding: 16px 14px 14px;
+  overflow-y: auto;
   background: var(--c-sidebar);
   border-right: 1px solid var(--hairline);
 }
@@ -30,7 +31,14 @@
 }
 
 .recentCard {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   padding: 10px 10px 8px;
+}
+
+.recentCard > :not(.recentList), .moreCard, .currentPack, .brand {
+  flex-shrink: 0;
 }
 
 .cardHead {
@@ -61,6 +69,7 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-height: 32px;
   max-height: 240px;
   overflow: auto;
 }

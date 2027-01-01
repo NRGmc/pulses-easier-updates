@@ -128,6 +128,13 @@ def _verify_with_reader(eapack_path: Path, reader) -> tuple[bool, str]:
     return True, ""
 
 
+def selected_files(merged: list[dict], excluded: set[str]) -> list[dict]:
+    """ZIP 的估算与清单共用同一范围；同路径的 index 和覆盖文件只计一次。"""
+    return [item for item in merged if item.get("path")
+            and item["path"].split("/", 1)[0] not in excluded
+            and item["path"] not in NEVER_PACK_FILES]
+
+
 def export_eapack(
     source_dir: Path,
     source_zip: Path | None,
@@ -158,6 +165,7 @@ def export_eapack(
     source_zip = Path(source_zip) if source_zip else None
     out_path = Path(out_path)
     excluded = set(excluded_folders or [])
+    merged_files = selected_files(merged_files, excluded)
 
     _db_opts = get_export_options()
     _db_opts.update({k: v for k, v in (opts or {}).items() if v is not None})
@@ -215,9 +223,6 @@ def export_eapack(
                     raise _ExportCancelled()
                 p = item.get("path", "")
                 if not p:
-                    continue
-                top = p.split("/", 1)[0]
-                if top in excluded:
                     continue
                 idx: dict[str, str] = {}
                 if item.get("sha1"):
@@ -403,7 +408,7 @@ def _filter_index(data: bytes, excluded: set[str],
     dropped = 0
     for f in files:
         p = str(f.get("path", "")) if isinstance(f, dict) else ""
-        top = p.split("/", 1)[0] if "/" in p else ""
+        top = p.split("/", 1)[0]
         if top and top in excluded:
             dropped += 1
             continue

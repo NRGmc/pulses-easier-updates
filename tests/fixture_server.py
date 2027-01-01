@@ -8,7 +8,7 @@ fixture_server.py — 功能测试用的本地 HTTP 源。
   /stall/<name>     发完响应头后只发一点点就挂住（触发 stall_timeout）
   /slow/<name>      以极低速度滴数据（触发 min_speed_bps 速度窗口）
   /missing/<name>   404 + HTML 错误页（?code=410 可测 Gone；必须不落盘）
-  /boom/<name>      503（可重试状态码）
+  /boom/<name>      503（?code=429 可测限流重试）
   /flaky/<name>     前 N 次 500，之后正常（N 由模块级 FLAKY_FAILS 控制）
   /chunked/<name>   不带 Content-Length 的分块传输（未知大小）
   /redirect/<name>  302 跳到 /data/<name>（?code=308 可测永久重定向）
@@ -260,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_body(b"<html>not found</html>",
                                 status=410 if params.get("code") == "410" else 404)
             elif kind == "boom":
-                self._send_body(b"service unavailable", status=503)
+                self._send_body(b"try again", status=429 if params.get("code") == "429" else 503)
             elif kind == "flaky":
                 with STATS.lock:
                     if FLAKY_FAILS > 0:

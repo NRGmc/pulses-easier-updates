@@ -416,19 +416,14 @@ class DevFlow:
             return False
 
         extra = self._special_excludes(self.rule_keys)
-        extra += [(f"!{name}" if _is_file(name) else f"!{name}\\")
-                  for name in sorted(self.excluded)]
+        extra += [rules_mod.sub_rule(name, _is_file(name)) for name in sorted(self.excluded)]
         if include_subs:
             for path, item in sorted(self.subs.items()):
                 if not item.get("checked", True):
                     extra.append(rules_mod.sub_rule(
                         path, item.get("kind") == "file"))
-        forced = []
-        for name in sorted(self.scope_force):
-            if _is_file(name):
-                forced.append(name)
-            else:
-                forced.append(name + "/")
+        forced = [rules_mod.literal_path(name) + ("" if _is_file(name) else "/")
+                  for name in sorted(self.scope_force)]
         # 手动选中的额外目录也要归一化；放在默认规则之前，让子项排除、
         # 已禁用 Mod 等规则与固定排除仍能覆盖整目录包含。
         return (rules_mod.standardize_lines(forced)
@@ -607,9 +602,10 @@ class DevFlow:
                 # 以后重新勾上父目录时 _sync_subs 只更新大小、不再重置勾选/策略。
                 for spath, saved in by_path.items():
                     folder, _, name = spath.partition("/")
-                    if (not name or "/" in name
+                    if (not name or name in (".", "..") or "/" in name or "\\" in name
+                            or "\x00" in name
                             or folder not in rules_mod.SUB_SCOPE_TITLES
-                            or name in rules_mod.SUB_OPTION_BLACKLIST):
+                            or any(bad in name for bad in rules_mod.SUB_OPTION_BLACKLIST)):
                         continue
                     if not (Path(root) / spath).exists():
                         continue              # 已删除的子项不做 0 文件幽灵占位
@@ -631,9 +627,9 @@ class DevFlow:
             self.progress = {}
             self.out_path = ""
             self.changelog = ""
-            if not self.version:
-                mc = scan.get("minecraft") or ""
-                self.version = f"{mc}-1.0.0" if mc else "1.0.0"
+            # 每次定位都有独立的版本来源；不能沿用刚刚导入的其他实例或 ZIP。
+            mc = scan.get("minecraft") or ""
+            self.version = f"{mc}-1.0.0" if mc else "1.0.0"
         try:
             recent_mod.add_recent(Path(root))
         except Exception:                              # noqa: BLE001, S110
@@ -773,9 +769,9 @@ class DevFlow:
 
     @staticmethod
     def _selection_rules(scope, excluded, files, rule_keys) -> list[str]:
-        forced = [n if n in files else n + "/" for n in sorted(scope)]
+        forced = [rules_mod.literal_path(n) + ("" if n in files else "/") for n in sorted(scope)]
         extra = tuple(DevFlow._special_excludes(rule_keys)) + tuple(
-            "!" + n + ("" if n in files else "/") for n in sorted(excluded))
+            rules_mod.sub_rule(n, n in files) for n in sorted(excluded))
         return (rules_mod.standardize_lines(forced)
                 + rules_mod.expand_rules(set(rule_keys), extra))
 
@@ -944,6 +940,9 @@ class DevFlow:
             self.strategies = {}
             self.excluded = set()
             self.subs = {}
+            self.selection_origin = "initial"
+            self.version = ""
+            self.changelog = ""
             self.phase = "idle"
             self.error = None
             self.progress = {}
@@ -1033,15 +1032,10 @@ class DevFlow:
     def estimate(self) -> dict:
         """确认页的粗略估算：选中文件数 / 原始体积 / 预计包大小区间。"""
         if self.mode == "zip":
-            files = len(self.merged)
-            raw = sum(int(m.get("file_size") or 0) for m in self.merged)
-            if raw <= 0 and self.source_zip is not None:
-                try:
-                    with zipfile.ZipFile(self.source_zip) as zf:
-                        raw = sum(max(0, i.file_size) for i in zf.infolist()
-                                  if not i.is_dir())
-                except Exception:                      # noqa: BLE001
-                    raw = 0
+            selected = eapack_mod.selected_files(self.merged, self.excluded)
+            files = len(selected)
+            sizes = self.pack.override_sizes if self.pack else {}
+            raw = sum(sizes.get(m["path"], int(m.get("file_size") or 0)) for m in selected)
         else:
             scan = self.scan or {}
             rules = self._current_rules()
@@ -1077,7 +1071,8 @@ class DevFlow:
         out = {k: v for k, v in self.strategies.items()
                if k not in self.excluded}
         for path, item in self.subs.items():
-            if item.get("checked", True) and item.get("strategy"):
+            if (item.get("folder") not in self.excluded
+                    and item.get("checked", True) and item.get("strategy")):
                 out[path] = item["strategy"]
         return out
 
@@ -1240,7 +1235,8 @@ class DevFlow:
                     opts=dict(self.options),
                     log=lambda level, msg: self.bus.log(msg, level.upper()),
                     progress=self._progress, cancel=self._cancel)
-                self._finish_export(res, out, source_key, selection, len(self.merged))
+                total = len(eapack_mod.selected_files(self.merged, self.excluded))
+                self._finish_export(res, out, source_key, selection, total)
         except Exception as exc:                           # noqa: BLE001
             msg = str(exc)
             notes = getattr(exc, "__notes__", None)

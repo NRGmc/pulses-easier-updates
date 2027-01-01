@@ -45,7 +45,8 @@ export default function SubScopeLayer({ row, busy, inline = false, showStrategie
 
   const item = (sub: DevSubScope, index: number) => {
     const strategy = sub.strategy || ''
-    const motionStyle = reduce || inline
+    // 长列表可直接滚至末尾，后续行不能因按索引排队入场而长时间透明。
+    const motionStyle = reduce || inline || index >= 8
       ? {}
       : {
           initial: { opacity: 0, x: -8, y: 4 },

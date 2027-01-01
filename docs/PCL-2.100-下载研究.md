@@ -3,7 +3,7 @@
 ## 范围与来源
 
 - 上游：Meloong-Git/PCL，tag `2.100.0.0`，commit **`f13b0f8fbc796654b98e92bc7761076524ea5893`**。
-- 比较基线：tag `2.99.2.0`（commit 前缀 `1d41269`）。只用 `git show` / `git diff` 读取，没有改变研究仓库 checkout。
+- 比较基线：tag `2.99.2.0`（commit `7076393d4d9b1181e6f0fc17b53dd076d308192d`）。只读比较，没有改变研究仓库 checkout。
 - 本项目性能基线：commit **`38a2366e02406cbc2237c2d1858f9cfe6a3f5b46`** 中的 RideX。
 - 本轮只调整 RideX 的进度通知、404/410 回退及对应测试，不提高连接数，不重做 Aster，不改磁盘并发上限、稳定慢速下载与停滞判定。
 
@@ -71,6 +71,6 @@ python3 -m unittest discover -s tests -p test_downloader.py -v
 python3 -m unittest discover -s tests -p test_engine_aster.py -v
 ```
 
-最终结果：RideX **65 项全部通过（41.645s）**；Aster **16 项全部通过（1.248s）**。另外 `py_compile` 通过，针对改动文件按仓库既有 CRLF 约定执行 `git -c core.whitespace=cr-at-eol diff --check` 通过。第一次增加 404 优化后的测试曾因原 SSD 探针依赖“404 会分片”而失败；按上述 503 探针修正后重跑通过，没有忽略失败测试。
+复审后结果：RideX **68 项全部通过（41.952s）**；Aster **16 项全部通过（1.101s）**。补了 429 限流配额的 HTTP 回归，也修复了两个旧计数问题：截断重试时未提交的字节被重复计入、已有前缀与重下分片重叠。完整缓存无需请求即可收尾时也上报最终字节数。第一次增加 404 优化后的测试曾因原 SSD 探针依赖“404 会分片”而失败；按上述 503 探针修正后重跑通过，没有忽略失败测试。
 
 结论：**本轮有证据支持的是更快跳过明确缺失的源，以及减轻昂贵进度观察者对下载线程的阻塞；没有证据支持所有正常源、公网或磁盘场景都变快。**

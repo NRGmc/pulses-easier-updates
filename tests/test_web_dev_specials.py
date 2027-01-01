@@ -314,6 +314,8 @@ class DevSpecialsCase(unittest.TestCase):
         self.open(self.pack)
         self.assertTrue(self.api.invoke("dev.preset.save", {"name": "p"})["ok"])
         self.assertFalse(self.api.invoke("dev.preset.save", {"name": "p"})["ok"])
+        self.assertFalse(self.api.invoke("dev.preset.save",
+                                        {"name": "p", "overwrite": "false"})["ok"])
         self.assertTrue(self.api.invoke("dev.preset.save",
                                        {"name": "p", "overwrite": True})["ok"])
 

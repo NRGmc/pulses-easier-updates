@@ -14,7 +14,7 @@ const browser = await chromium.launch({
   args: ['--no-sandbox'],
 })
 try {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+  const context = await browser.newContext({ viewport: { width: 944, height: 668 } })
   await context.route(`${origin}/**`, async (route) => {
     const pathname = decodeURIComponent(new URL(route.request().url()).pathname)
     const file = resolve(dist, `.${pathname === '/' ? '/index.html' : pathname}`)
@@ -52,6 +52,17 @@ try {
   })
   await page.waitForFunction(() => document.querySelectorAll('[data-quick-open]').length === 50)
   assert.equal(await rows.count(), 50, '初次只渲染50项')
+  const more = page.getByRole('button', { name: /更多$/ })
+  const hit = (node) => {
+    const b = node.getBoundingClientRect()
+    return node.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))
+  }
+  assert.ok(await more.evaluate(hit), '大列表不会挤掉更多入口')
+  await more.click()
+  const prefs = page.getByRole('button', { name: '首选项', exact: true })
+  await page.waitForFunction(hit, await prefs.elementHandle())
+  assert.ok(await rows.first().evaluate(hit), '展开更多后仍可点击快捷打开')
+  await more.click()
   await page.getByRole('button', { name: '显示更多（50 / 225）' }).click()
   assert.equal(await rows.count(), 100, '可继续显示而不丢弃后续项')
   const search = page.getByRole('textbox', { name: '搜索快捷打开的整合包' })

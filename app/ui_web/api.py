@@ -157,7 +157,7 @@ class Api:
             "dev.export": lambda p: self._controller.dev.start_export(p.get("path", "")),
             "dev.abort": lambda p: self._controller.dev.abort(),
             "dev.preset.save": lambda p: self._controller.dev.save_preset(
-                p.get("name", ""), p.get("included"), bool(p.get("overwrite", False))),
+                p.get("name", ""), p.get("included"), p.get("overwrite") is True),
             "dev.preset.apply": lambda p: self._controller.dev.apply_preset(
                 p.get("name", "")),
             "dev.preset.delete": lambda p: self._controller.dev.delete_preset(

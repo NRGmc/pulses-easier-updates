@@ -4,7 +4,6 @@ import json
 import tempfile
 import threading
 import unittest
-import zipfile
 
 import packread
 import stubs
@@ -298,7 +297,6 @@ class InstanceModeCase(unittest.TestCase):
         self.assertIsNone(snap["instance"])
 
     def test_late_cancel_does_not_remember_or_report_done(self):
-        import threading
         from app.core import export_presets
         out = self.tmp / "late.eapack"
         self.flow._cancel = threading.Event()

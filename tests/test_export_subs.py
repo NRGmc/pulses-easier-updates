@@ -191,6 +191,30 @@ class DevSubScopeCase(unittest.TestCase):
         self.assertTrue(export_rules.should_keep(
             "saves/WorldA/level.dat", self.ctl.dev._current_rules()))
 
+    def test_scope_names_are_paths_not_like_expressions(self):
+        extras = ("[Extra]", "#1", "!Keep", "=Folder")
+        for name in extras:
+            _write(self.pack / name / "extra.txt")
+        children = ("saves/[test] One", "saves/World #2", "resourcepacks/[Pack] Test.zip")
+        for name in children:
+            _write(self.pack / (name if name.endswith(".zip") else name + "/level.dat"))
+        self.open(self.pack)
+        flow = self.ctl.dev
+        for name in children:
+            flow.set_sub(name, checked=False)
+        flow.set_scope([*extras, "saves", "resourcepacks"])
+        out = self.tmp / "literal-paths.eapack"
+        with mock.patch.object(instance_export.lookup, "resolve", return_value={}):
+            flow._worker_instance(out)
+        self.assertEqual(flow.phase, "done", flow.error)
+        names = set(packread.names(out))
+        for name in extras:
+            self.assertIn(f"overrides/{name}/extra.txt", names)
+        for name in children:
+            self.assertFalse(any(p.startswith(f"overrides/{name}") for p in names))
+        self.assertIn("overrides/saves/WorldB/level.dat", names)
+        self.assertIn("overrides/resourcepacks/p1.zip", names)
+
     def test_scope_keeps_child_exclusions_and_estimate_matches_export_rules(self):
         self.open(self.pack)
         _write(self.pack / "saves" / "WorldB" / "level.dat_old", "old")

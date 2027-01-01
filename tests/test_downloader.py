@@ -330,6 +330,31 @@ class TestFallback(TestBase):
         self.assertTrue(res[0].ok, res[0].error)
         self.assert_content("fl.bin", data)
 
+    def test_rate_limit_keeps_extra_retry_before_fallback(self):
+        data = payload("rate-limit", 8192)
+        bad = self.srv.url("boom", "rate-limit", len(data)) + "&code=429"
+        good = self.srv.url("data", "rate-limit", len(data))
+        set_opts(retry_same_url=1, retryable_status_retry=1, auto_slots=0)
+        with mock.patch.object(dl, "_sleep_backoff") as backoff:
+            res = self.run_dl([self.task("limited.bin", [bad, good], data=data)])
+        self.assertTrue(res[0].ok, res[0].error)
+        self.assertEqual(STATS.count("/boom/rate-limit"), 3)
+        self.assertEqual(backoff.call_count, 2)
+        self.assert_content("limited.bin", data)
+
+    def test_progress_counts_retried_bytes_only_once(self):
+        data = payload("retry", 8192)
+        urls = [self.srv.url(kind, "retry", len(data)) for kind in ("truncate", "data")]
+        set_opts(auto_slots=0, disk_aware_slots=0, retry_backoff_ms=0)
+        seen = []
+        res = self.run_dl([self.task("retry.bin", urls, data=data)], threads=1,
+                          byte_progress=lambda _, n, total: seen.append(n))
+        self.assertTrue(res[0].ok, res[0].error)
+        self.assertGreaterEqual(STATS.count("/truncate/retry"), 1)
+        self.assert_content("retry.bin", data)
+        self.assertEqual(seen, sorted(seen))
+        self.assertEqual(seen[-1], len(data))
+
     def test_truncated_body_fails(self):
         set_opts(multi_slots=1, single_slots=1, retry_same_url=0,
                  single_stall_timeout=2, single_url_timeout=4,
@@ -454,12 +479,35 @@ class TestParts(TestBase):
         part.write_bytes(data)
         dl._save_ranges(part, [(0, len(data) - 1)], len(data))
         task = self.task("done.bin", [url], data=data)
-        res = dl._try_single_url(url, target, part, task, None,
-                                 lambda: False, opts_now())
+        seen = []
+        res = dl._attempt_file(task, self.tmp, lambda _, n, total: seen.append(n),
+                               lambda: False, opts_now())
         self.assertTrue(res.ok)
+        self.assertEqual(seen, [len(data)])
         self.assert_content("done.bin", data)
         self.assertEqual(STATS.count("/data/done"), 0,
                          "已有完整 .part 却仍然发起了请求")
+
+    def test_multipart_progress_with_unaligned_or_full_resume(self):
+        data = payload("progress-resume", 5 * 1024 * 1024)
+        url = self.srv.url("data", "progress-resume", len(data))
+        set_opts(large_file_multi_first_bytes=1, part_threads=2)
+        for prefix in (1024, len(data)):
+            with self.subTest(prefix=prefix):
+                rel = f"resume-{prefix}.jar"
+                part = self.tmp / (rel + ".part")
+                part.write_bytes(data[:prefix])
+                dl._save_ranges(part, [(0, prefix - 1)], len(data))
+                seen = []
+                STATS.reset()
+                result = dl._attempt_file(self.task(rel, [url], data=data), self.tmp,
+                                          lambda _, n, total: seen.append(n),
+                                          lambda: False, opts_now())
+                self.assertTrue(result.ok, result.error)
+                self.assert_content(rel, data)
+                self.assertEqual(bool(STATS.ranges), prefix < len(data))
+                self.assertEqual(seen, sorted(seen))
+                self.assertEqual(seen[-1], len(data))
 
 
 class TestKeptParts(TestBase):
@@ -1237,7 +1285,6 @@ class TestDynamicSlots(TestBase):
             with lock:
                 active["n"] += 1
                 active["max"] = max(active["max"], active["n"])
-                level = active["n"]
             try:
                 # 并发越高 → 每个文件报得越快（模拟带宽没被吃满）
                 total = len(payload_bytes)

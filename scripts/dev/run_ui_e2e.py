@@ -24,7 +24,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -124,7 +123,7 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify_exported(path: Path) -> bool:
+def verify_exported(path: Path, *, expected_version: str = "3.0.0") -> bool:
     """开发者端导出的 .eapack：只有 Python 才读得懂，必须在这里复核。"""
     from app.core import eapack as eapack_mod
 
@@ -146,7 +145,7 @@ def verify_exported(path: Path) -> bool:
                 "导出包记录了被排除的目录（config）",
                 json.dumps(manifest.get("excluded_folders")))
     ok &= check(manifest.get("pack_name") == "E2EPack"
-                and manifest.get("pack_version") == "3.0.0",
+                and manifest.get("pack_version") == expected_version,
                 "导出包清单里的包名/版本正确",
                 json.dumps({k: manifest.get(k) for k in
                             ("pack_name", "pack_version")}, ensure_ascii=False))
@@ -251,7 +250,8 @@ def main() -> int:
         if art.is_file():
             artifacts = json.loads(art.read_text(encoding="utf-8"))
         if artifacts.get("exported"):
-            ok &= verify_exported(Path(artifacts["exported"]))
+            # 浏览器套件最后切回无版本元数据的本地实例；页面内驱动最后使用 3.0.0 ZIP。
+            ok &= verify_exported(Path(artifacts["exported"]), expected_version="1.0.0")
         else:
             ok &= check(False, "拿到开发者导出的路径（artifacts.json）")
         copy_shot(main_dir, ROOT / "e2e-ui.png")

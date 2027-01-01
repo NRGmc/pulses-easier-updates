@@ -212,6 +212,7 @@ class BridgeContract(_UserStateCase):
 
         win = FakeWindow()
         pump = EventPump(self.bus, win)
+        self.assertIs(pump.bus, self.bus)
         self.bus.log("hello", "INFO")
         self.bus.progress("scan", "x", 0.5)
         batch = self.bus.drain(100)
