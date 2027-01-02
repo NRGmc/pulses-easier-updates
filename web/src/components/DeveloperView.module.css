@@ -64,14 +64,14 @@
 /* 选中态只用中性提亮，强调色留给主按钮与勾选 */
 /* ---------- 实例摘要 ---------- */
 .instance {
-  gap: 12px;
+  gap: 6px;
 }
 
 .meta {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  padding-top: 12px;
+  gap: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--hairline);
 }
 
@@ -96,11 +96,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 摘要与注释压成单行：把更多高度留给导出内容表 */
+.metaItem > * { line-height: 1.35; }
+
 .note {
   margin: 0;
   font-size: var(--fs-small);
-  line-height: 1.6;
+  line-height: 1.45;
   color: var(--c-text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note .warnLine {
+  white-space: normal;
 }
 
 /* ---------- 导出内容（两级勾选） ---------- */
@@ -237,9 +246,9 @@
   padding: 16px;
 }
 
-/* 实例模式：左列上部挤了来源/摘要/导出内容，表格留出可读高度后整列可滚 */
+/* 实例模式：左列上部压缩后，表格至少留出可读高度，整列才滚动 */
 .page[data-mode='instance'] .table {
-  min-height: 172px;
+  min-height: 200px;
 }
 
 .page[data-mode='instance'] .left,
@@ -553,34 +562,22 @@
 /* ---------- 导出预设 ---------- */
 .presetBar {
   flex: 0 0 auto;
-  gap: 8px;
-  padding: 12px;
-}
-
-.presetHeader {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 12px;
-}
-
-.presetHeader > span {
-  color: var(--c-muted);
+  gap: 6px;
+  padding: 10px 12px;
 }
 
 .presetRow {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .presetSelect {
-  flex: 1 1 160px;
+  flex: 1 1 120px;
   min-width: 0;
-  width: 160px;
-  height: 36px;
+  width: 120px;
+  height: 32px;
   font-size: var(--fs-small);
 }
 
@@ -588,33 +585,33 @@
   flex: 1 1 160px;
   min-width: 0;
   width: 160px;
-  height: 36px;
+  height: 32px;
   font-size: var(--fs-small);
 }
 
 .presetManage {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: nowrap;
+  gap: 3px;
+  margin-left: auto;
 }
 
 .presetManage > button {
-  min-height: 32px;
+  min-height: 30px;
   height: auto;
-  padding: 8px;
+  padding: 4px 7px;
   font-size: var(--fs-small);
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .presetManage > .presetDelete {
-  margin-left: auto;
   color: var(--c-error);
 }
 
 .presetHint {
   margin: 0;
   color: var(--c-text-2);
-  line-height: 1.6;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
@@ -622,8 +619,8 @@
   display: flex;
   flex-direction: column;
   scroll-margin-block: 12px;
-  gap: 8px;
-  padding: 12px;
+  gap: 6px;
+  padding: 10px;
   border: 1px solid var(--hairline-strong);
   border-radius: 8px;
   background: var(--c-card-2);

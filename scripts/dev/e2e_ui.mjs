@@ -691,7 +691,7 @@ async function basicSuite() {
   const presetBar = page.locator('[data-preset-bar]')
   check(await presetBar.count() === 1, '导出预设栏存在')
   const presetSelect = presetBar.locator('select[aria-label="导出预设"]')
-  await presetBar.getByRole('button', { name: '新建预设…', exact: true }).click()
+  await presetBar.getByRole('button', { name: '新建…', exact: true }).click()
   const presetInput = presetBar.locator('input[aria-label="导出预设名称"]')
   await presetInput.fill('E2E 导出预设')
   await presetBar.getByRole('button', { name: '创建预设', exact: true }).click()
@@ -707,7 +707,7 @@ async function basicSuite() {
     ?.find((r) => r.name === 'config')?.current === cfg0, 15000),
   '套用导出预设恢复策略', String(cfg0))
   await call('dev.strategy.set', { name: 'config', value: cfgAlt }, '再改策略（保存修改）')
-  await presetBar.getByRole('button', { name: '保存到所选预设…', exact: true }).click()
+  await presetBar.getByRole('button', { name: '保存…', exact: true }).click()
   await presetBar.getByRole('button', { name: '确认覆盖', exact: true }).click()
   await sleep(600)
   await call('dev.strategy.set', { name: 'config', value: cfg0 }, '把策略改回去')
@@ -716,7 +716,7 @@ async function basicSuite() {
   check(await waitFor(async () => (await devState())?.strategies
     ?.find((r) => r.name === 'config')?.current === cfgAlt, 15000),
   '保存修改写入预设', String(cfgAlt))
-  await presetBar.getByRole('button', { name: '删除预设…', exact: true }).click()
+  await presetBar.getByRole('button', { name: '删除…', exact: true }).click()
   await presetBar.getByRole('button', { name: '确认删除', exact: true }).click()
   check(await waitFor(async () => (await devState())?.presets?.length === 0, 15000),
         '导出预设已删除')

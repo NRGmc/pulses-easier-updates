@@ -736,11 +736,7 @@ export default function DeveloperView() {
   const isSaving = Boolean(pendingOp || specialBusy || subBusy || scopeBusy)
   const presetLocked = !connected || isSaving || exporting || loading
   const presetDraftInvalid = !presetDraft.trim() || [...presetDraft.trim()].length > 40 || /[\x00-\x1f]/.test(presetDraft)
-  const selectionHint = dev?.selectionOrigin === 'remembered'
-    ? '已恢复本实例上次成功导出的选择'
-    : dev?.selectionOrigin === 'initial'
-      ? '首次导入：默认勾选顶层文件夹'
-      : dev?.selectionOrigin === 'preset' ? '当前选择来自已应用的导出预设' : ''
+  // 选择来源并入「已选/已应用」反馈提示，不再常驻占高；预设栏保持一行。
 
   // 更新日志按钮上的摘要：第一行有效内容 + 字数
   const changelogText = (dev?.changelog ?? '').trim()
@@ -914,10 +910,6 @@ export default function DeveloperView() {
 
         {hasSource && (
           <div className={`${styles.surface} ${styles.panel} ${styles.presetBar}`} data-preset-bar aria-busy={pendingOp?.key.startsWith('preset:') || undefined}>
-            <div className={styles.presetHeader}>
-              <label className="t-title" htmlFor="export-preset-select">导出预设</label>
-              <span className="t-small">选择后点应用，不会自动切换设置</span>
-            </div>
             <div className={styles.presetRow}>
               <select
                 id="export-preset-select"
@@ -946,44 +938,50 @@ export default function DeveloperView() {
               >
                 {pendingOp?.key === 'preset:apply' ? '正在应用…' : '应用预设'}
               </button>
+              {/* 常态压成一行：选择/应用/管理同排，提示只在有内容时出现 */}
+              <div className={styles.presetManage} role="group" aria-label="管理导出预设">
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => void savePreset(presetName)}
+                  disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
+                  title="保存到所选预设：用当前勾选、策略和特殊导出选项覆盖所选预设，需要再次确认"
+                >
+                  保存…
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  onClick={(event) => {
+                    presetReturnRef.current = event.currentTarget
+                    setPresetDraft(presetName ? `${presetName} 副本` : '我的导出预设')
+                    setPresetNaming(true)
+                    setPresetNotice('')
+                  }}
+                  disabled={presetLocked || Boolean(presetConfirm) || presetNaming}
+                >
+                  新建…
+                </button>
+                <button
+                  className={`btn btn-ghost ${styles.presetDelete}`}
+                  onClick={(event) => {
+                    presetReturnRef.current = event.currentTarget
+                    setPresetConfirm({ action: 'delete', name: presetName })
+                  }}
+                  disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
+                >
+                  删除…
+                </button>
+                </div>
             </div>
-            <div className={styles.presetManage} role="group" aria-label="管理导出预设">
-              <button
-                className="btn btn-ghost"
-                onClick={() => void savePreset(presetName)}
-                disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
-                title="用当前勾选、策略和特殊导出选项覆盖所选预设，需要再次确认"
-              >
-                保存到所选预设…
-              </button>
-              <button
-                className="btn btn-ghost"
-                onClick={(event) => {
-                  presetReturnRef.current = event.currentTarget
-                  setPresetDraft(presetName ? `${presetName} 副本` : '我的导出预设')
-                  setPresetNaming(true)
-                  setPresetNotice('')
-                }}
-                disabled={presetLocked || Boolean(presetConfirm) || presetNaming}
-              >
-                新建预设…
-              </button>
-              <button
-                className={`btn btn-ghost ${styles.presetDelete}`}
-                onClick={(event) => {
-                  presetReturnRef.current = event.currentTarget
-                  setPresetConfirm({ action: 'delete', name: presetName })
-                }}
-                disabled={presetLocked || !presetName || Boolean(presetConfirm) || presetNaming}
-              >
-                删除预设…
-              </button>
-            </div>
-            <p id="export-preset-help" className={`${styles.presetHint} t-small`} role="status" aria-live="polite">
-              {presetNotice || (presets.length
-                ? `${selectionHint ? `${selectionHint}。` : ''}保存文件夹勾选、策略、特殊选项及子项；不含日志、输出位置和压缩选项。`
-                : '还没有预设。先调整导出内容，再点「新建预设」保存，其他整合包也能使用。')}
-            </p>
+            {!presets.length && (
+              <p id="export-preset-help" className={`${styles.presetHint} t-small`} role="status" aria-live="polite">
+                还没有预设。先调整导出内容，再点「新建预设」保存，其他整合包也能使用。
+              </p>
+            )}
+            {presetNotice && (
+              <p className={`${styles.presetHint} t-small`} role="status" aria-live="polite">
+                {presetNotice}
+              </p>
+            )}
             {presetNaming && !presetConfirm && (
               <form className={styles.presetEditor} data-preset-editor onSubmit={(event) => {
                 event.preventDefault()
